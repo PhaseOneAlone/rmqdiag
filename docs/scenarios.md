@@ -46,7 +46,7 @@ Defaults: `--hold 60s`, `--settle 120s`, `--interval 5s`. Without `--execute` no
 | The cluster stayed split | critical | a partition is still reported at the end |
 | The alarm remained | critical | an alarm is still active at the end |
 | Clients did not reconnect / some consumers did not return | warning | connections or consumers at the end of the hold are below 80% of the baseline (`node-stop`, `node-kill`, `connection-storm` only) |
-| Clients were affected | info, warning from 30 s | connections or consumers dipped by 5% (at least 2) below the baseline; the finding gives depth and duration |
+| Clients were affected during the fault | info, warning from 30 s | connections or consumers dipped by 5% (at least 2) below the baseline; the finding gives depth and duration |
 | Consumers did not recover | warning | consumers at the end are below 90% of the baseline |
 | The queue backlog grew | warning | ready messages at the end exceed the baseline by more than 1000 |
 | Clients did not return to the node | warning | the node had at least 4 connections before and less than half of them at the end (`node-stop`, `node-kill`, `connection-storm` only) |
@@ -153,7 +153,7 @@ sequenceDiagram
 | Finding | Severity | When |
 |---|---|---|
 | Rolling restart was interrupted | critical | the cycle stopped on an error; the step output shows the node and the command |
-| Clients were affected | info, warning from 30 s | connections or consumers dipped during the cycle |
+| Clients were affected during the restart | info, warning from 30 s | connections or consumers dipped during the cycle |
 | There was not a single consumer in the cluster | warning | at least one snapshot had zero consumers |
 | The rollback did not bring all the nodes back / The node did not return to a working state | critical | a node is stopped or still draining at the end |
 | After the restart the clients are distributed unevenly | warning | one node carries at least 1.8 times the average number of connections (with 6 or more in total) |
@@ -634,4 +634,4 @@ sequenceDiagram
     end
 ```
 
-**Checks.** The common table; the interesting findings are **Clients did not reconnect**, **Some consumers did not return**, **Clients were affected** (the depth and duration of the dip) and **Clients did not return to the node** (long-lived connections stayed on the other nodes).
+**Checks.** The common table; the interesting findings are **Clients did not reconnect**, **Some consumers did not return**, **Clients were affected during the fault** (the depth and duration of the dip) and **Clients did not return to the node** (long-lived connections stayed on the other nodes).
