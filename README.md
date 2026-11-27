@@ -1,110 +1,97 @@
-# rmqdiag — диагностика RabbitMQ
+# rmqdiag — RabbitMQ diagnostics
 
-Инструмент проверяет, как работает кластер RabbitMQ и как с ним работают приложения, запускает
-сценарии деградации (например, `drain`/`revive` узла) и собирает отчёт о том, что произошло.
+The tool checks how a RabbitMQ cluster works and how applications use it, runs degradation scenarios (for example `drain`/`revive` of a node) and builds a report of what happened.
 
-- **`rmqdiag`** — CLI, основной инструмент: собирает данные, ищет проблемы, запускает сценарии, строит HTML-отчёты.
-- **`rmqdiag-agent`** — агент на каждом хосте RabbitMQ: отдаёт CLI снимок брокера (management API) и хоста (CPU, iowait, load, память, диск),
-  а при `--allow-actions` выполняет разрешённые действия (`drain`, `revive`).
+- **`rmqdiag`** — the CLI, the main tool: collects data, finds problems, runs scenarios, builds HTML reports.
+- **`rmqdiag-agent`** — an agent on every RabbitMQ host: gives the CLI a snapshot of the broker (management API) and of the host (CPU, iowait, load, memory, disk) and, with `--allow-actions`, runs allowlisted actions (`drain`, `revive`).
 
 ```
-rmqdiag ──HTTP + токен──▶ rmqdiag-agent (rmq-01) ──▶ management API :15672, /proc, rabbitmq-upgrade
-        ──HTTP + токен──▶ rmqdiag-agent (rmq-02) ──▶ ...
+rmqdiag ──HTTP + token──▶ rmqdiag-agent (rmq-01) ──▶ management API :15672, /proc, rabbitmq-upgrade
+        ──HTTP + token──▶ rmqdiag-agent (rmq-02) ──▶ ...
 ```
 
-Проверено на RabbitMQ 4.2.9 (кластер из трёх узлов, quorum-очереди) с нагрузкой PerfTest. На 3.13.x и в Kubernetes не проверялось: эндпоинты management API те же, а действия `drain`/`revive` там нужно запускать там, где доступен `rabbitmq-upgrade`.
+Tested on RabbitMQ 4.2 (quorum queues) and 3.13 (mirrored classic queues), three-node clusters. Not tested in Kubernetes: the management API endpoints are the same, but `drain`/`revive` must run where `rabbitmq-upgrade` is available.
 
-## Установка
+Note: the CLI messages and the report texts are currently in Russian.
 
-Архивы `rmqdiag_<версия>_<os>_<arch>.tar.gz` лежат в [Releases](../../releases): для Linux внутри `rmqdiag`, `rmqdiag-agent` и каталог `deploy/`, для macOS только `rmqdiag`.
-Проверка контрольной суммы:
+## Installation
+
+Archives `rmqdiag_<version>_<os>_<arch>.tar.gz` are attached to [Releases](../../releases): the Linux ones contain `rmqdiag`, `rmqdiag-agent` and the `deploy/` directory, the macOS ones only `rmqdiag`. Verify the checksum:
 
 ```bash
 shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
-## Установка агента на хост RabbitMQ
+## Installing the agent on a RabbitMQ host
 
-1. Пользователь management API только для чтения. Тега `monitoring` мало: без прав на vhost очереди в API не видны,
-   поэтому на каждый vhost выдаются пустые права (доступа к сообщениям они не дают):
+1. A read-only management API user. The `monitoring` tag is not enough: without vhost permissions queues are not visible in the API, so grant empty permissions on every vhost (they give no access to messages):
    ```bash
-   rabbitmqctl add_user rmqdiag '<пароль>'
+   rabbitmqctl add_user rmqdiag '<password>'
    rabbitmqctl set_user_tags rmqdiag monitoring
-   rabbitmqctl set_permissions -p / rmqdiag '' '' ''      # повторить для каждого vhost
+   rabbitmqctl set_permissions -p / rmqdiag '' '' ''      # repeat for every vhost
    ```
-2. Бинарник и окружение (секреты только в `agent.env`, он не попадает ни в код, ни в аргументы процесса):
+2. The binary and the environment (secrets only in `agent.env`; they never appear in code or in process arguments):
    ```bash
    install -m 0755 rmqdiag-agent /usr/local/bin/
    install -d -o rabbitmq -g rabbitmq -m 0750 /etc/rmqdiag
-   install -o rabbitmq -g rabbitmq -m 0600 deploy/agent.env.example /etc/rmqdiag/agent.env   # заполнить значения
+   install -o rabbitmq -g rabbitmq -m 0600 deploy/agent.env.example /etc/rmqdiag/agent.env   # fill in the values
    install -m 0644 deploy/rmqdiag-agent.service /etc/systemd/system/
    systemctl daemon-reload && systemctl enable --now rmqdiag-agent
    curl -s http://127.0.0.1:9419/healthz
    ```
-3. Закрыть порт 9419 на файрволе для всех, кроме машины, с которой запускается CLI. По HTTP токен идёт открытым текстом: вне доверенной сети
-   включите TLS (`--tls-cert`, `--tls-key` и `--ca-file` в CLI) или ходите через SSH-туннель к `127.0.0.1:9419`.
+3. Close port 9419 in the firewall for everyone except the machine that runs the CLI. The token travels in clear text over HTTP: outside a trusted network enable TLS (`--tls-cert`, `--tls-key`, and `--ca-file` in the CLI) or go through an SSH tunnel to `127.0.0.1:9419`.
 
-Агент работает от пользователя `rabbitmq`: так `rabbitmq-upgrade` получает Erlang cookie. Без токена агент
-слушает только `127.0.0.1`; на другом адресе он не стартует. Действия включаются флагом `--allow-actions`
-(в юните закомментировано) и тоже требуют токен. Список действий фиксирован: `drain` и `revive`, аргументы приходят
-не от клиента.
+The agent runs as the `rabbitmq` user so that `rabbitmq-upgrade` can read the Erlang cookie. Without a token the agent listens only on `127.0.0.1` and refuses to start on any other address. Actions are enabled with `--allow-actions` (commented out in the unit) and also require a token. The list of actions is fixed and their arguments are validated: the client never sends a command line.
 
-Для брокера не на ВМ (например, в Kubernetes) агент можно запустить рядом с `kubectl port-forward` к management API:
-`rmqdiag-agent --mgmt-url http://127.0.0.1:15672 --no-host-metrics`. Метрик хоста и действий тогда не будет, только состояние брокера.
+For a broker that is not on a VM (for example in Kubernetes) run the agent next to `kubectl port-forward` to the management API: `rmqdiag-agent --mgmt-url http://127.0.0.1:15672 --no-host-metrics`. There will be no host metrics and no actions, only the broker state.
 
-## Быстрый старт CLI
+## CLI quick start
 
-Токен и адреса агентов:
+The token and the agent addresses:
 
 ```bash
-install -d -m 0700 ~/.rmqdiag && printf '%s' '<токен>' > ~/.rmqdiag/token && chmod 600 ~/.rmqdiag/token
-cp deploy/rmqdiag.example.json rmqdiag.json        # поправить адреса агентов
+install -d -m 0700 ~/.rmqdiag && printf '%s' '<token>' > ~/.rmqdiag/token && chmod 600 ~/.rmqdiag/token
+cp deploy/rmqdiag.example.json rmqdiag.json        # edit the agent addresses
 ```
 
-Те же данные можно передать флагами: `--agent [имя=]http://host:9419` (повторяется), `--token-file`, либо
-переменными `RMQDIAG_TOKEN` и `RMQDIAG_CONFIG`.
+The same can be passed with flags: `--agent [name=]http://host:9419` (repeatable), `--token-file`, or the variables `RMQDIAG_TOKEN` and `RMQDIAG_CONFIG`.
 
 ```bash
-rmqdiag status   --config rmqdiag.json                        # узлы, хосты, итоги, главные находки
-rmqdiag analyze  --config rmqdiag.json --html report.html     # все находки + HTML-отчёт
-rmqdiag snapshot --config rmqdiag.json -o before.json         # сохранить снимок
-rmqdiag analyze  --from before.json                           # разобрать сохранённый снимок без кластера
-rmqdiag status   --config rmqdiag.json --fail-on critical     # код возврата 3 при критичных находках (для мониторинга)
+rmqdiag status   --config rmqdiag.json                        # nodes, hosts, totals, top findings
+rmqdiag analyze  --config rmqdiag.json --html report.html     # all findings + HTML report
+rmqdiag snapshot --config rmqdiag.json -o before.json         # save a snapshot
+rmqdiag analyze  --from before.json                           # analyze a saved snapshot without a cluster
+rmqdiag status   --config rmqdiag.json --fail-on critical     # exit code 3 on critical findings (for monitoring)
 ```
 
-| Команда | Что делает |
+| Command | What it does |
 |---|---|
-| `status` | краткое состояние кластера и пять главных находок |
-| `analyze` | находки с доказательствами и подсказкой «что делать»; `--html`, `--format json`, `--from`, `--fail-on` |
-| `snapshot` | снимок кластера в JSON |
-| `scenario list` / `scenario run` | сценарии деградации |
-| `report --from файл.json` | HTML-отчёт из снимка или записи прогона сценария |
+| `status` | short cluster state and the five top findings |
+| `analyze` | findings with evidence and a "what to do" hint; `--html`, `--format json`, `--from`, `--fail-on` |
+| `snapshot` | cluster snapshot as JSON |
+| `scenario list` / `scenario run` | degradation scenarios |
+| `report --from file.json` | HTML report from a snapshot or a scenario run record |
 
-Коды возврата: `0` — готово, `1` — ошибка, `2` — неверные аргументы, `3` — найдены проблемы не ниже `--fail-on`.
-Статистика management API обновляется примерно раз в 5 секунд, поэтому интервал снимков меньше `5s` новых данных не даёт.
+Exit codes: `0` — done, `1` — error, `2` — invalid arguments, `3` — findings at or above `--fail-on`. The management API statistics refresh about every 5 seconds, so a snapshot interval below `5s` brings no new data.
 
-## Сценарий `node-drain-revive`
+## Scenario `node-drain-revive`
 
-Выводит узел в maintenance mode (`rabbitmq-upgrade drain`), держит, возвращает (`revive`) и наблюдает за кластером:
-как клиенты и консьюмеры переживают плановое обслуживание, возвращаются ли они и лидеры очередей на узел.
+Puts a node into maintenance mode (`rabbitmq-upgrade drain`), holds it, returns it (`revive`) and watches the cluster: how clients and consumers survive planned maintenance, and whether they and the queue leaders come back to the node.
 
 ```bash
-# 1. Проверка без изменений: предусловия на живом кластере и план
+# 1. Dry run: preconditions on the live cluster and the plan
 rmqdiag scenario run node-drain-revive --node rabbit@rmq-02 --config rmqdiag.json
 
-# 2. Запуск (на агентах должен быть --allow-actions)
+# 2. Run (agents must be started with --allow-actions)
 rmqdiag scenario run node-drain-revive --node rabbit@rmq-02 --config rmqdiag.json \
     --execute --hold 2m --settle 3m --html drain.html --json drain.json
 ```
 
-- Без `--execute` ничего не меняется. Запуск отказывается стартовать, если узел не найден или не работает, в кластере меньше
-  двух работающих узлов, есть аларм памяти/диска, какой-то узел уже в drain или агент не разрешает действия.
-- `revive` выполняется всегда: при ошибке `drain`, при `Ctrl+C`, при потере связи. Если откат не удался, команда
-  завершается с ошибкой и пишет, какую команду выполнить вручную.
-- Узел в drain перестаёт отвечать на management API, поэтому данные брокера на время drain берутся с агентов других узлов.
+- Without `--execute` nothing changes. The run refuses to start if the node is not found or not running, the cluster has fewer than two running nodes, there is a memory or disk alarm, some node is already draining, or the agent does not allow the action.
+- `revive` always runs: on a `drain` error, on `Ctrl+C`, on a lost connection. If the rollback fails, the command exits with an error and prints the command to run by hand.
+- A draining node stops answering the management API, so the broker data during the drain comes from the agents of the other nodes.
 
-В отчёте: найденные проблемы, шаги, таблица «до / конец удержания / конец наблюдения» и графики по времени (соединения и лидеры
-по узлам, консьюмеры, сообщения, скорость). Пример находок реального прогона на кластере из трёх узлов под нагрузкой:
+The report contains the findings, the steps, a "before / end of hold / end of observation" table and time charts (connections and leaders per node, consumers, messages, rate). Example findings of a real run on a three-node cluster under load (the texts are in Russian):
 
 ```
 [ВНИМАНИЕ ] Клиенты были затронуты во время drain — rabbit@rmq3
@@ -117,38 +104,28 @@ rmqdiag scenario run node-drain-revive --node rabbit@rmq-02 --config rmqdiag.jso
     Что делать: `rabbitmq-queues rebalance quorum` равномерно перераспределит лидеров.
 ```
 
-## Сценарии деградации и режим DR-тестирования
+## Degradation scenarios and DR testing mode
 
-`rmqdiag scenario list` показывает все сценарии: `node-drain-revive`, `rolling-restart`, `node-stop`, `node-kill`, `net-partition`, `net-degrade`,
-`cluster-split`, `master-loss-unsynced`, `disk-stress`, `cpu-stress`, `disk-alarm`, `memory-alarm`, `connection-storm`, `slow-consumer`, `queue-overflow`. Параметры задаются `--set ключ=значение`
-(например, `--set method=app`, `--set delay_ms=300`). Без `--execute` печатается план и проверяются предусловия.
+`rmqdiag scenario list` shows all scenarios: `node-drain-revive`, `rolling-restart`, `node-stop`, `node-kill`, `net-partition`, `net-degrade`, `cluster-split`, `master-loss-unsynced`, `disk-stress`, `cpu-stress`, `disk-alarm`, `memory-alarm`, `connection-storm`, `slow-consumer`, `queue-overflow`. Parameters are set with `--set key=value` (for example `--set method=app`, `--set delay_ms=300`). Without `--execute` the plan is printed and the preconditions are checked.
 
-Отказы на хосте агент вносит только если он запущен с `--allow-actions --dr-mode --dr-host-pattern '<regexp имени хоста>'`: на других хостах отказ
-отклоняется. Root-команды идут через `sudo -n` по allowlist `deploy/rmqdiag-sudoers`; нужны `iptables`, `tc` (iproute2), `stress-ng`. Если CLI пропал,
-агент снимает отказ сам по TTL. `cluster-split` рвёт сеть между несколькими узлами сразу: `--node` и `--set also=узел`, `--set mode=link` (только связь между ними) или `isolate`. `master-loss-unsynced` воспроизводит потерю мастера очереди с отставшей репликой: backlog в очереди пробы, перезапуск узла с репликой (она возвращается позади), штатная остановка узла с мастером; нужен `--probe-addrs`, тип очереди `--set queue_type=classic|quorum`. Остановка узла и partition отказываются запускаться, если после них не останется кворума (`--set allow_quorum_loss=true` — осознанно).
+The agent injects faults on a host only when started with `--allow-actions --dr-mode --dr-host-pattern '<hostname regexp>'`; on other hosts the fault is rejected. Root commands go through `sudo -n` from the allowlist `deploy/rmqdiag-sudoers`; `iptables`, `tc` (iproute2) and `stress-ng` are required. If the CLI disappears, the agent removes the fault itself after a TTL. `cluster-split` cuts the network between several nodes at once: `--node` and `--set also=node`, `--set mode=link` (only the link between them) or `isolate`. `master-loss-unsynced` reproduces the loss of a queue master with a lagging replica: a backlog in the probe queue, a restart of the node with the replica (it comes back behind), an orderly stop of the node with the master; it needs `--probe-addrs` and the queue type `--set queue_type=classic|quorum`. Node stop and partition refuse to run if quorum would be lost (`--set allow_quorum_loss=true` overrides this on purpose).
 
 ```bash
-rmqdiag dr status --config rmqdiag.json        # какие отказы сейчас внесены
-rmqdiag dr abort  --config rmqdiag.json        # снять всё
+rmqdiag dr status --config rmqdiag.json        # which faults are injected now
+rmqdiag dr abort  --config rmqdiag.json        # remove everything
 rmqdiag dr run --config rmqdiag.json --rounds 5 --seed 42 --scenarios node-stop,net-degrade,connection-storm --execute
 ```
 
-Проба `--probe-addrs amqp://rmq-01:5672,rmq-02:5672/vhost` (логин и пароль в `RMQDIAG_PROBE_USER` и `RMQDIAG_PROBE_PASSWORD`) запускает publisher с confirms
-и consumer с ack на временной очереди и измеряет простой публикации, перерывы в потреблении, потери и повторы. По находкам и пробе отчёт строит раздел
-«Рекомендации»: что менять в настройках RabbitMQ и в приложениях, с числами из прогона.
+The probe `--probe-addrs amqp://rmq-01:5672,rmq-02:5672/vhost` (user and password in `RMQDIAG_PROBE_USER` and `RMQDIAG_PROBE_PASSWORD`) starts a publisher with confirms and a consumer with acks on a temporary queue and measures publish stalls, consumption gaps, losses and duplicates. From the findings and the probe the report builds a "Recommendations" section: what to change in the RabbitMQ settings and in the applications, with numbers from the run.
 
-## Что проверяет анализатор
+## What the analyzer checks
 
-Узел не работает; alarm памяти и диска и приближение к ним; сетевые partition; fd, сокеты и процессы Erlang; медленный fsync;
-узел в drain; очередь не в рабочем состоянии, без консьюмеров, с бэклогом или большим unacked; заблокированные публикующие
-соединения; перекос лидеров quorum-очередей; федерация не в `running`; диск, iowait, load и память хоста; неполный сбор данных.
-Пороги — эвристики (`analyzer.DefaultThresholds`), подстраивайте под нагрузку кластера.
+Node down; memory and disk alarms and approaching them; network partitions; file descriptors, sockets and Erlang processes; slow fsync; node in drain; a queue that is not running, has no consumers, has a backlog or a large unacked count; blocked publishing connections; quorum queue leader skew; federation not `running`; host disk, iowait, load and memory; incomplete data collection. The thresholds are heuristics: tune them to the load of the cluster.
 
+## Changelog
 
-## История изменений
+See [CHANGELOG.md](CHANGELOG.md).
 
-См. [CHANGELOG.md](CHANGELOG.md).
+## License
 
-## Лицензия
-
-Бинарные файлы предоставляются «как есть», без гарантий. Исходный код закрыт.
+The binaries are provided as is, without warranty. The source code is closed.
