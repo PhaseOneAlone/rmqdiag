@@ -51,6 +51,8 @@ Defaults: `--hold 60s`, `--settle 120s`, `--interval 5s`. Without `--execute` no
 | The queue backlog grew | warning | ready messages at the end exceed the baseline by more than 1000 |
 | Clients did not return to the node | warning | the node had at least 4 connections before and less than half of them at the end (`node-stop`, `node-kill`, `connection-storm` only) |
 
+**Charts.** The report of every scenario draws what happened over time: connections, consumers and messages in queues, and the message rates. With the `rabbitmq_prometheus` plugin the rates come from the broker's own counters (published, delivered, acknowledged and redelivered messages, the published rate per node, connection and channel churn), computed between two samples; without it the report draws the publish and delivery rates of the management API. Over a longer time and without a fault: [`rmqdiag watch`](../README.md#recording-over-time-watch).
+
 Each scenario below lists only what is specific to it.
 
 ## `node-drain-revive`

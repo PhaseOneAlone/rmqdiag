@@ -15,7 +15,7 @@ Tested on RabbitMQ 4.2 (quorum queues) and 3.13 (mirrored classic queues), three
 flowchart TB
     subgraph OP["Operator machine"]
         direction TB
-        CLI["rmqdiag CLI<br/>status, analyze, snapshot,<br/>scenario, dr, report"]
+        CLI["rmqdiag CLI<br/>status, analyze, snapshot, watch,<br/>scenario, dr, report"]
         PRB["Probe (part of the CLI)<br/>publisher with confirms,<br/>consumer with acks"]
         OUT["Output<br/>text, JSON,<br/>single-file HTML report"]
         CLI --- PRB
@@ -36,7 +36,7 @@ flowchart TB
     end
 
     CLI -->|"HTTP + bearer token<br/>GET snapshot, POST actions,<br/>GET and DELETE faults"| AGS
-    AGS -->|"each agent serves the node on its own host:<br/>management API :15672 (read-only user), /proc and disk,<br/>allowlisted commands: rabbitmq-upgrade, rabbitmqctl,<br/>systemctl, iptables, tc, stress-ng"| CL
+    AGS -->|"each agent serves the node on its own host:<br/>management API :15672 (read-only user), metrics :15692,<br/>/proc and disk, allowlisted commands: rabbitmq-upgrade, rabbitmqctl,<br/>systemctl, iptables, tc, stress-ng"| CL
     PRB -->|"AMQP :5672<br/>like an ordinary application"| CL
 ```
 
@@ -46,7 +46,7 @@ The CLI talks to RabbitMQ only through the agents (the management API on the age
 |---|---|
 | `GET /healthz` | liveness, no token needed |
 | `GET /v1/info` | node name, host name, host addresses, available actions and tools, injected faults |
-| `GET /v1/snapshot?scope=all\|broker\|host` | broker state (management API: overview, nodes, queues, connections, channels, consumers, federation links) and host state (`/proc`: CPU, iowait, load, memory; disk) |
+| `GET /v1/snapshot?scope=all\|broker\|host\|metrics` | broker state (management API: overview, nodes, queues, connections, channels, consumers, federation links), host state (`/proc`: CPU, iowait, load, memory; disk) and metrics (the `rabbitmq_prometheus` plugin: counters, gauges and rates over the last 30 seconds) |
 | `POST /v1/actions/NAME` | run an allowlisted action (`drain`, `revive`, `node-stop`, `net-partition`, ...) |
 | `POST /v1/actions/NAME/revert` | undo a fault |
 | `GET /v1/faults`, `DELETE /v1/faults` | list injected faults, remove all of them |
@@ -68,6 +68,13 @@ sequenceDiagram
     and
         CLI->>A2: GET /v1/snapshot?scope=host
         A2-->>CLI: CPU, iowait, load, memory, disk
+    end
+    par every agent, in parallel
+        CLI->>A1: GET /v1/snapshot?scope=metrics
+        A1-->>CLI: counters, gauges, rates (from the background scrapes of :15692)
+    and
+        CLI->>A2: GET /v1/snapshot?scope=metrics
+        A2-->>CLI: counters, gauges, rates
     end
     CLI->>A1: GET /v1/snapshot?scope=broker
     A1->>M: overview, nodes, queues, connections, channels, consumers, federation
@@ -126,6 +133,30 @@ stateDiagram-v2
 ```
 
 `before`, `hold` and `settle` are the three columns of the "before / end of hold / end of observation" table in the report; every sample taken in between feeds the time charts. The recovery phase runs on a context detached from `Ctrl+C` and is limited to 10 minutes. If it fails, the command exits with an error and the run record still contains everything collected.
+
+### Recording over time
+
+```mermaid
+sequenceDiagram
+    actor Op as Operator
+    participant CLI as rmqdiag watch
+    participant AG as Agents
+    participant F as Recording (JSON file)
+
+    Op->>CLI: watch --interval 10s --duration 30m
+    loop every --interval until --duration is over or Ctrl+C
+        CLI->>AG: snapshot (broker, host, metrics), as in "Collecting a snapshot"
+        AG-->>CLI: one merged snapshot
+        CLI->>CLI: sample = gauges + rates<br/>(growth of the counters since the previous sample,<br/>divided by the time between the scrapes)
+        CLI->>F: rewrite the file (after the first sample, then less and less often)
+        CLI-->>Op: one line per sample
+    end
+    CLI->>CLI: analyzer on the last snapshot
+    CLI->>F: final write
+    CLI-->>Op: min / average / max, findings, HTML report with charts
+```
+
+A snapshot that fails (an agent does not answer in time) becomes a sample with an error and a gap in the charts; the recording goes on.
 
 ### What stops a fault from staying on a host
 
@@ -218,6 +249,8 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
    ```
 3. Close port 9419 in the firewall for everyone except the machine that runs the CLI. The token travels in clear text over HTTP: outside a trusted network enable TLS (`--tls-cert`, `--tls-key`, and `--ca-file` in the CLI) or go through an SSH tunnel to `127.0.0.1:9419`.
 
+**Metrics (optional, recommended).** Enable the plugin once on every node: `rabbitmq-plugins enable rabbitmq_prometheus`. The agent reads `http://127.0.0.1:15692/metrics` itself every 10 seconds and keeps a short history, so the very first `rmqdiag status` already shows rates over the last 30 seconds: published, confirmed, delivered, acknowledged, redelivered and unroutable messages per second, connection and channel churn, I/O and `net_ticktime`. Only the agent reads the port, nothing needs opening in the firewall. Without the plugin the agent works as before and the analyzer says so in an informational finding; `--prometheus-url ''` switches the collection off, `--prometheus-url` points the agent elsewhere (for example at a port-forward).
+
 The agent runs as the `rabbitmq` user so that `rabbitmq-upgrade` can read the Erlang cookie. Without a token the agent listens only on `127.0.0.1` and refuses to start on any other address. Actions are enabled with `--allow-actions` (commented out in the unit) and also require a token. The list of actions is fixed and their arguments are validated: the client never sends a command line.
 
 For a broker that is not on a VM (for example in Kubernetes) run the agent next to `kubectl port-forward` to the management API: `rmqdiag-agent --mgmt-url http://127.0.0.1:15672 --no-host-metrics`. There will be no host metrics and no actions, only the broker state.
@@ -239,17 +272,34 @@ rmqdiag analyze  --config rmqdiag.json --html report.html     # all findings + H
 rmqdiag snapshot --config rmqdiag.json -o before.json         # save a snapshot
 rmqdiag analyze  --from before.json                           # analyze a saved snapshot without a cluster
 rmqdiag status   --config rmqdiag.json --fail-on critical     # exit code 3 on critical findings (for monitoring)
+rmqdiag watch    --config rmqdiag.json --duration 30m         # record rates, backlog and connections over time
 ```
 
 | Command | What it does |
 |---|---|
-| `status` | short cluster state and the five top findings |
+| `status` | short cluster state, message rates per node and the five top findings |
 | `analyze` | findings with evidence and a "what to do" hint; `--html`, `--format json`, `--from`, `--fail-on` |
 | `snapshot` | cluster snapshot as JSON |
+| `watch` | record the cluster over time (rates, backlog, connections, memory) to JSON and an HTML report with charts |
 | `scenario list` / `scenario run` | degradation scenarios |
-| `report --from file.json` | HTML report from a snapshot or a scenario run record |
+| `report --from file.json` | HTML report from a snapshot, a scenario run record or a recording |
 
 Exit codes: `0` — done, `1` — error, `2` — invalid arguments, `3` — findings at or above `--fail-on`. The management API statistics refresh about every 5 seconds, so a snapshot interval below `5s` brings no new data.
+
+## Recording over time (`watch`)
+
+`status` and `analyze` show one moment. `watch` takes a snapshot every `--interval` (default 10 s, at least 1 s) for `--duration` (default 5 m, `0` means until Ctrl+C) and keeps what changes: connections, consumers, messages ready and unacknowledged, message rates, connection and channel churn, memory per node and the ten fullest queues. It prints a line per sample, saves the recording as JSON and builds an HTML report with charts and a min / average / max table.
+
+```bash
+rmqdiag watch --config rmqdiag.json                                           # 5 minutes, every 10 s
+rmqdiag watch --config rmqdiag.json --interval 5s --duration 30m --out peak.json
+rmqdiag report --from peak.json --html peak.html                              # the report again, without the cluster
+```
+
+- The rates (published, confirmed, delivered, acknowledged, redelivered and unroutable messages, new connections and channels, per second) come from the Prometheus metrics that the agents read. A rate is the growth of a counter between two samples divided by the time between the scrapes, so a short burst shows up as a burst and not as a 30-second average. The first sample has no rates: there is nothing to compare with, and the first rates come with the next scrape of an agent. A restarted node starts over. Without the `rabbitmq_prometheus` plugin the recording still has the gauges and the management API rates, and the report draws the coarse publish and delivery chart instead.
+- The agents scrape every 10 seconds by default: with a shorter `--interval` the rates stay the same until the next scrape.
+- The file is rewritten while the recording grows (after the first sample, then less and less often), so Ctrl+C, a crash or a lost terminal costs little; an unwritable destination stops the recording at once. Ctrl+C ends the recording normally and builds the report.
+- `--fail-on` works as in `status` and checks the findings on the last snapshot. `--no-html` skips the report.
 
 ## Scenario `node-drain-revive`
 
@@ -268,7 +318,7 @@ rmqdiag scenario run node-drain-revive --node rabbit@rmq-02 --config rmqdiag.jso
 - `revive` always runs: on a `drain` error, on `Ctrl+C`, on a lost connection. If the rollback fails, the command exits with an error and prints the command to run by hand.
 - A draining node stops answering the management API, so the broker data during the drain comes from the agents of the other nodes.
 
-The report contains the findings, the steps, a "before / end of hold / end of observation" table and time charts (connections and leaders per node, consumers, messages, rate). Example findings of a real run on a three-node cluster under load:
+The report contains the findings, the steps, a "before / end of hold / end of observation" table and time charts (connections and leaders per node, consumers, messages, rate). With the `rabbitmq_prometheus` plugin the rate charts and the table use the broker's own counters: published, delivered, acknowledged and redelivered messages, the published rate per node (traffic moving away from the drained node) and connection churn. Example findings of a real run on a three-node cluster under load:
 
 ```
 [WARNING ] Clients were affected during the drain — rabbit@rmq3
@@ -317,14 +367,14 @@ The probe `--probe-addrs amqp://rmq-01:5672,rmq-02:5672/vhost` (user and passwor
 
 ## What the analyzer checks
 
-Node down; memory and disk alarms and approaching them; network partitions; file descriptors, sockets and Erlang processes; slow fsync; node in drain; a queue that is not running, has no consumers, has a backlog or a large unacked count; blocked publishing connections; quorum queue leader skew; federation not `running`; host disk, iowait, load and memory; incomplete data collection. The thresholds are heuristics: tune them to the load of the cluster.
+Node down; memory and disk alarms and approaching them; network partitions; file descriptors, sockets and Erlang processes; slow fsync; node in drain; a queue that is not running, has no consumers, has a backlog or a large unacked count; blocked publishing connections; quorum queue leader skew; federation not `running`; host disk, iowait, load and memory; incomplete data collection. With the `rabbitmq_prometheus` plugin also: messages published to an exchange with no matching queue, a large share of redeliveries, a high rate of new connections, a short or mismatched `net_ticktime`. The thresholds are heuristics: tune them to the load of the cluster.
 
 ## Verifying a release
 
-The archives of a release are checked before and after publication by the scripts in [tests/](tests/): checksums, the contents of every archive, the type of every binary (static Linux ELF, macOS Mach-O), no build paths or internal names inside, the version the binary reports, and an end-to-end run against a real RabbitMQ (snapshot, analysis, the probe scenarios, fault injection with its guards, the TTL dead-man switch, `dr abort`). To check a published release yourself:
+The archives of a release are checked before and after publication by the scripts in [tests/](tests/): checksums, the contents of every archive, the type of every binary (static Linux ELF, macOS Mach-O), no build paths or internal names inside, the version the binary reports, and an end-to-end run against a real RabbitMQ (snapshot, analysis, metrics, a recording with `watch`, the probe scenarios, fault injection with its guards, the TTL dead-man switch, `dr abort`). To check a published release yourself:
 
 ```bash
-tests/verify-published.sh v0.1.1      # downloads the assets without credentials and checks them
+tests/verify-published.sh v0.2.0      # downloads the assets without credentials and checks them
 ```
 
 `tests/verify-assets.sh DIR TAG` checks archives you already have; `tests/local-docker.sh DIR TAG` also runs the end-to-end part in docker (needs docker, it starts a RabbitMQ container).
