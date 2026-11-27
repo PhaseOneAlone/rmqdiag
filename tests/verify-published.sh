@@ -17,4 +17,4 @@ for f in SHA256SUMS $(for p in linux_amd64 linux_arm64 darwin_arm64 darwin_amd64
   fi
 done
 echo "downloaded 5 assets of $repo $tag anonymously"
-"$here/verify-assets.sh" "$work" "$tag"
+bash "$here/verify-assets.sh" "$work" "$tag"

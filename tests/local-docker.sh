@@ -22,7 +22,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "######## asset checks"
-"$here/verify-assets.sh" "$dist" "$tag" || exit 1
+bash "$here/verify-assets.sh" "$dist" "$tag" || exit 1
 
 case "$(docker info --format '{{.Architecture}}')" in
   aarch64 | arm64) arch=arm64 ;;
