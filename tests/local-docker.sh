@@ -40,6 +40,6 @@ docker run -d --name "$broker" --network "$net" -e RABBITMQ_DEFAULT_USER="$user"
 
 docker run --rm --network "$net" \
   -v "$here:/tests:ro" -v "$bins:/bin-dir:ro" \
-  -e RMQ_EXTERNAL=1 -e RMQ_MGMT_URL="http://$broker:15672" -e RMQ_AMQP_ADDR="amqp://$broker:5672" \
+  -e RMQ_EXTERNAL=1 -e RMQ_MGMT_URL="http://$broker:15672" -e RMQ_AMQP_ADDR="amqp://$broker:5672" -e RMQ_PROMETHEUS_URL="http://$broker:15692" \
   -e RMQ_USER="$user" -e RMQ_PASSWORD="$pass" \
   ubuntu:24.04 bash -c 'apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 curl procps stress-ng >/dev/null && bash /tests/e2e.sh /bin-dir'

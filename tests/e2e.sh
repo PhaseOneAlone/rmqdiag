@@ -41,6 +41,7 @@ run() {
 if [ "${RMQ_EXTERNAL:-}" = 1 ]; then
   mgmt_url="${RMQ_MGMT_URL:?RMQ_MGMT_URL}"
   amqp_addr="${RMQ_AMQP_ADDR:?RMQ_AMQP_ADDR}"
+  prom_url="${RMQ_PROMETHEUS_URL:-$(python3 -I -c 'import sys, urllib.parse as u; p = u.urlparse(sys.argv[1]); print(f"{p.scheme}://{p.hostname}:15692")' "$mgmt_url")}"
   rmq_user="${RMQ_USER:?RMQ_USER}"
   rmq_pass="${RMQ_PASSWORD:?RMQ_PASSWORD}"
 else
@@ -48,10 +49,11 @@ else
   rmq_user="rmqdiag-ci"
   rmq_pass="$(rand)"
   container="rmqdiag-e2e-$$"
-  docker run -d --name "$container" -p 127.0.0.1::15672 -p 127.0.0.1::5672 \
+  docker run -d --name "$container" -p 127.0.0.1::15672 -p 127.0.0.1::5672 -p 127.0.0.1::15692 \
     -e RABBITMQ_DEFAULT_USER="$rmq_user" -e RABBITMQ_DEFAULT_PASS="$rmq_pass" "$RMQ_IMAGE" >/dev/null || exit 2
   mgmt_url="http://$(docker port "$container" 15672/tcp | head -1)"
   amqp_addr="amqp://$(docker port "$container" 5672/tcp | head -1)"
+  prom_url="http://$(docker port "$container" 15692/tcp | head -1)"
 fi
 
 api() { curl -fsS -u "$rmq_user:$rmq_pass" "$mgmt_url$1"; }
@@ -67,6 +69,14 @@ for _ in $(seq 1 90); do
 done
 [ "$ready" = 1 ] || { echo "the broker did not become ready" >&2; exit 2; }
 echo "RabbitMQ $(api /api/overview | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["rabbitmq_version"])')"
+
+# --- what this release can do ----------------------------------------------------------
+# The checks follow the release: a feature is checked from the version that introduced it, so the
+# weekly check of an older release does not fail on things it never had.
+version="$("$bin/rmqdiag" version | awk '{print $2}')"
+version="${version%-dev}"
+version_ge() { [ "$(printf '%s\n%s\n' "$1" "$version" | sort -V | head -1)" = "$1" ]; }
+echo "release under test: $version"
 
 # --- the agents ---------------------------------------------------------------
 token="$(rand)"
@@ -95,10 +105,14 @@ start_agent() {
 }
 
 hostname_re="^$(python3 -I -c 'import re,socket,sys; print(re.escape(socket.gethostname()))')\$"
-start_agent ro
+prom_flag=""
+version_ge 0.2.0 && prom_flag="--prometheus-url $prom_url"
+# shellcheck disable=SC2086
+start_agent ro $prom_flag
 start_agent act --allow-actions
 start_agent wrong --allow-actions --dr-mode --dr-host-pattern '^no-such-host$'
 start_agent dr --allow-actions --dr-mode --dr-host-pattern "$hostname_re"
+version_ge 0.2.0 && start_agent noprom --prometheus-url http://127.0.0.1:1
 
 # --- the CLI against a read-only agent ----------------------------------------------
 echo "== snapshot, status, analyze"
@@ -137,6 +151,35 @@ expect_eq "a stopped node is critical: --fail-on critical exits with 3" "$RC" "3
 run "$bin/rmqdiag" analyze --from "$work/snap.json" --fail-on critical
 expect_eq "a healthy broker passes --fail-on critical" "$RC" "0"
 
+echo "== metrics"
+if version_ge 0.2.0; then
+  # The agent scrapes in the background every 10 seconds: rates appear after the second scrape.
+  have_rates=0
+  for _ in $(seq 1 30); do
+    "$bin/rmqdiag" snapshot --agent "$URL_ro" -o "$work/snap-m.json" >/dev/null 2>&1
+    if [ "$(json_get "$work/snap-m.json" 'len([m for m in d.get("metrics", []) if m.get("rates")])')" = 1 ]; then have_rates=1; break; fi
+    sleep 2
+  done
+  expect_eq "the agent reports metrics with rates within a minute" "$have_rates" "1"
+  expect_eq "metrics are collected for the node" "$(json_get "$work/snap-m.json" 'len(d["metrics"])')" "1"
+  expect_eq "the node of the metrics is the node of the broker" "$(json_get "$work/snap-m.json" 'd["metrics"][0]["node"]')" "$node"
+  expect_eq "there is no scrape error" "$(json_get "$work/snap-m.json" 'd["metrics"][0].get("error", "")')" ""
+  check "counters carry the message totals" test "$(json_get "$work/snap-m.json" '"messages_received_total" in d["metrics"][0]["counters"]')" = True
+  expect_eq "net_ticktime is the default 60 s" "$(json_get "$work/snap-m.json" 'd["metrics"][0]["gauges"]["erlang_net_ticktime_seconds"]')" "60"
+  received_before="$(json_get "$work/snap-m.json" 'd["metrics"][0]["counters"]["messages_received_total"]')"
+  run "$bin/rmqdiag" status --agent "$URL_ro"
+  expect_contains "status shows the metrics" "$OUT" "METRICS"
+  run "$bin/rmqdiag" analyze --agent "$URL_noprom" --format json
+  expect_contains "a missing metrics plugin is a finding, not an error" "$OUT" "metrics-unavailable"
+  expect_eq "a missing metrics plugin does not fail the agent" "$RC" "0"
+  run "$bin/rmqdiag" analyze --agent "$URL_ro" --format json
+  if contains "$OUT" unroutable-messages; then fail "a healthy broker has no unroutable-message finding"; else pass "a healthy broker has no unroutable-message finding"; fi
+  run "$bin/rmqdiag" analyze --agent "$URL_ro" --html "$work/report-m.html"
+  check "the HTML report has the metrics table" grep -q "<h2>Metrics" "$work/report-m.html"
+else
+  skip "metrics (from 0.2.0)"
+fi
+
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
 expect_eq "a wrong token is refused" "$RC" "1"
@@ -172,6 +215,12 @@ expect_eq "slow-consumer exits with 0" "$RC" "0"
 check "slow-consumer: the backlog is reported" test "$(json_get "$work/sc.json" 'len([f for f in d["findings"] if f["rule_id"]=="scenario-slow-consumer/backlog-built"])')" -eq 1
 check "slow-consumer: the probe measured traffic" test "$(json_get "$work/sc.json" 'd["probe"]["confirmed"]')" -gt 50
 expect_eq "slow-consumer: nothing is lost" "$(json_get "$work/sc.json" 'd["probe"]["lost"]')" "0"
+
+if version_ge 0.2.0; then
+  "$bin/rmqdiag" snapshot --agent "$URL_ro" -o "$work/snap-after.json" >/dev/null 2>&1
+  received_after="$(json_get "$work/snap-after.json" 'd["metrics"][0]["counters"]["messages_received_total"]')"
+  check "the published-message counter grew during the probe scenarios" python3 -I -c "import sys; sys.exit(0 if float('$received_after') > float('$received_before') + 100 else 1)"
+fi
 
 echo "== fault injection is guarded"
 run "$bin/rmqdiag" scenario run cpu-stress --agent "$URL_ro" --node "$node"
