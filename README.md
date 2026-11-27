@@ -5,12 +5,191 @@ The tool checks how a RabbitMQ cluster works and how applications use it, runs d
 - **`rmqdiag`** — the CLI, the main tool: collects data, finds problems, runs scenarios, builds HTML reports.
 - **`rmqdiag-agent`** — an agent on every RabbitMQ host: gives the CLI a snapshot of the broker (management API) and of the host (CPU, iowait, load, memory, disk) and, with `--allow-actions`, runs allowlisted actions (`drain`, `revive`).
 
-```
-rmqdiag ──HTTP + token──▶ rmqdiag-agent (rmq-01) ──▶ management API :15672, /proc, rabbitmq-upgrade
-        ──HTTP + token──▶ rmqdiag-agent (rmq-02) ──▶ ...
-```
+The architecture, the life of a scenario and the safety model are described in [How it works](#how-it-works); every scenario has its own sequence diagram in [docs/scenarios.md](docs/scenarios.md).
 
 Tested on RabbitMQ 4.2 (quorum queues) and 3.13 (mirrored classic queues), three-node clusters. Not tested in Kubernetes: the management API endpoints are the same, but `drain`/`revive` must run where `rabbitmq-upgrade` is available.
+
+## How it works
+
+```mermaid
+flowchart TB
+    subgraph OP["Operator machine"]
+        direction TB
+        CLI["rmqdiag CLI<br/>status, analyze, snapshot,<br/>scenario, dr, report"]
+        PRB["Probe (part of the CLI)<br/>publisher with confirms,<br/>consumer with acks"]
+        OUT["Output<br/>text, JSON,<br/>single-file HTML report"]
+        CLI --- PRB
+        CLI --> OUT
+    end
+
+    subgraph AGS["Agents: one on every RabbitMQ host"]
+        direction TB
+        AG1["rmqdiag-agent :9419<br/>on host 1"]
+        AG2["rmqdiag-agent :9419<br/>on hosts 2 .. N"]
+    end
+
+    subgraph CL["RabbitMQ cluster"]
+        direction TB
+        N1[("node 1")]
+        N2[("nodes 2 .. N")]
+        N1 <-->|"cluster traffic<br/>epmd 4369, distribution 25672"| N2
+    end
+
+    CLI -->|"HTTP + bearer token<br/>GET snapshot, POST actions,<br/>GET and DELETE faults"| AGS
+    AGS -->|"each agent serves the node on its own host:<br/>management API :15672 (read-only user), /proc and disk,<br/>allowlisted commands: rabbitmq-upgrade, rabbitmqctl,<br/>systemctl, iptables, tc, stress-ng"| CL
+    PRB -->|"AMQP :5672<br/>like an ordinary application"| CL
+```
+
+The CLI talks to RabbitMQ only through the agents (the management API on the agent's own host), except for the **probe**, which connects over AMQP like an ordinary application. The agent never runs anything the client sends: the CLI names an action from a fixed list and passes validated parameters.
+
+| Agent endpoint | Purpose |
+|---|---|
+| `GET /healthz` | liveness, no token needed |
+| `GET /v1/info` | node name, host name, host addresses, available actions and tools, injected faults |
+| `GET /v1/snapshot?scope=all\|broker\|host` | broker state (management API: overview, nodes, queues, connections, channels, consumers, federation links) and host state (`/proc`: CPU, iowait, load, memory; disk) |
+| `POST /v1/actions/NAME` | run an allowlisted action (`drain`, `revive`, `node-stop`, `net-partition`, ...) |
+| `POST /v1/actions/NAME/revert` | undo a fault |
+| `GET /v1/faults`, `DELETE /v1/faults` | list injected faults, remove all of them |
+
+### Collecting a snapshot
+
+Every `status`, `analyze` and `snapshot` call, and every sample during a scenario, works like this:
+
+```mermaid
+sequenceDiagram
+    participant CLI as rmqdiag
+    participant A1 as Agent 1
+    participant A2 as Agent 2
+    participant M as Management API of node 1
+
+    par every agent, in parallel
+        CLI->>A1: GET /v1/snapshot?scope=host
+        A1-->>CLI: CPU, iowait, load, memory, disk
+    and
+        CLI->>A2: GET /v1/snapshot?scope=host
+        A2-->>CLI: CPU, iowait, load, memory, disk
+    end
+    CLI->>A1: GET /v1/snapshot?scope=broker
+    A1->>M: overview, nodes, queues, connections, channels, consumers, federation
+    M-->>A1: JSON
+    A1-->>CLI: cluster, nodes, queues, connections, consumers
+    Note over CLI,A2: The agent that served the broker view last time is asked first.<br/>If its node does not answer (maintenance, stopped), the next agent is asked.<br/>The result is one merged snapshot.
+```
+
+The analyzer turns a snapshot into findings (rules in `analyzer.DefaultRules`), each with evidence and a "what to do" hint.
+
+### Life of a scenario
+
+```mermaid
+sequenceDiagram
+    actor Op as Operator
+    participant CLI as rmqdiag
+    participant AG as Agents
+    participant PR as Probe
+
+    Op->>CLI: scenario run NAME --execute
+    Note over CLI,AG: Preflight. Nothing is changed yet.
+    CLI->>AG: baseline snapshot
+    CLI->>CLI: check preconditions of the scenario
+    opt --probe-addrs is given
+        CLI->>PR: start publisher and consumer on a temporary queue
+        CLI->>AG: second baseline snapshot (now includes the probe traffic)
+    end
+    Note over CLI,AG: Phase inject
+    CLI->>AG: inject the fault (action and TTL)
+    Note over CLI,AG: Phase hold
+    loop every --interval for --hold
+        CLI->>AG: snapshot
+    end
+    Note over CLI,AG: Phase recover. Always runs: after an error, after Ctrl+C.
+    CLI->>AG: revert the fault
+    Note over CLI,AG: Phase settle
+    loop every --interval for --settle
+        CLI->>AG: snapshot
+    end
+    CLI->>PR: stop, collect stalls, losses, duplicates
+    CLI->>CLI: analyzer on the hold and settle snapshots, scenario checks, recommendations
+    CLI-->>Op: text, JSON run record, HTML report
+```
+
+```mermaid
+stateDiagram-v2
+    [*] --> before: preflight passed
+    before --> inject
+    inject --> hold: injected
+    inject --> recover: injection failed
+    hold --> recover: hold elapsed, error or Ctrl+C
+    recover --> settle: reverted
+    recover --> analyze: revert failed or interrupted
+    settle --> analyze
+    analyze --> [*]: report
+```
+
+`before`, `hold` and `settle` are the three columns of the "before / end of hold / end of observation" table in the report; every sample taken in between feeds the time charts. The recovery phase runs on a context detached from `Ctrl+C` and is limited to 10 minutes. If it fails, the command exits with an error and the run record still contains everything collected.
+
+### What stops a fault from staying on a host
+
+A request to run an action (`POST /v1/actions/NAME`) passes these checks in this order:
+
+| # | Check | Rejected with |
+|---|---|---|
+| 1 | a valid bearer token (when the agent has a token) | 401 |
+| 2 | actions are enabled (`--allow-actions`) | 403 |
+| 3 | `NAME` is in the fixed allowlist | 404 |
+| 4 | destructive actions only: `--dr-mode` is on and the host name matches `--dr-host-pattern` | 403 |
+| 5 | the TTL is at most 1 hour | 400 |
+| 6 | the same fault is not already injected and no other action is running | 409 |
+| 7 | the parameters are valid (numbers in range, IP addresses, ports, enums) | 400 |
+
+An accepted fault is recorded in the agent's table and lives until one of three things happens:
+
+```mermaid
+flowchart LR
+    INJ["inject: run the fixed steps"] --> REC["fault recorded,<br/>TTL timer started"]
+    REC -->|"the CLI sends revert"| DONE["revert steps run,<br/>fault removed"]
+    REC -->|"rmqdiag dr abort"| DONE
+    REC -->|"TTL expires, the CLI is gone"| DONE
+    DONE -->|"revert failed"| KEEP["the fault stays on record,<br/>is retried every minute,<br/>shows in dr status"]
+```
+
+- **Token.** A shared secret in `Authorization: Bearer`, compared in constant time. Without a token the agent listens on `127.0.0.1` only.
+- **Allowlist.** Actions are off by default (`--allow-actions`). The list is fixed, parameters are validated (numbers in range, IP addresses, ports, enums), root commands go through the `sudo -n` allowlist `deploy/rmqdiag-sudoers`.
+- **DR guard.** Destructive actions additionally need `--dr-mode` and a host name that matches `--dr-host-pattern`, so a wrong address in the CLI config cannot hit another environment.
+- **Preconditions.** The CLI refuses to start when quorum would be lost, an alarm is active, a node is draining or the cluster is already degraded.
+- **Guaranteed recovery.** The runner always calls the recovery step, even on `Ctrl+C`.
+- **Dead-man switch.** Every fault has a TTL (`--hold` + `--settle` + 3 minutes, at most 1 hour). If the CLI disappears, the agent removes the fault itself. `rmqdiag dr status` shows what is injected, `rmqdiag dr abort` removes everything.
+
+### The probe: the application's point of view
+
+Cluster metrics say what the broker thinks; the probe measures what an application would see. It is part of the CLI and connects over AMQP to `--probe-addrs` with its own user (`RMQDIAG_PROBE_USER`, `RMQDIAG_PROBE_PASSWORD`), creates a durable test queue `rmqdiag.probe.<random>` and deletes it at the end.
+
+```mermaid
+sequenceDiagram
+    participant P as Publisher
+    participant Q as Test queue
+    participant C as Consumer
+    participant R as Recorder
+
+    loop at --set rate messages per second
+        P->>R: attempt N
+        P->>Q: publish N (confirm mode)
+        alt confirmed
+            Q-->>P: ack
+            P->>R: confirmed N
+        else rejected by the broker
+            Q-->>P: nack
+            P->>R: rejected N
+        else no confirm within 5 s
+            P->>P: reconnect and publish N again
+        end
+        Q->>C: deliver N
+        C->>R: delivered N
+        C->>Q: ack
+    end
+    Note over R: publish stall = a message waited 1 s or more for its confirm<br/>consumption gap = 2 s or more without deliveries while confirmed messages were waiting<br/>lost = confirmed but never delivered, duplicate = delivered twice<br/>also: latency percentiles, reconnects, connection errors
+```
+
+The probe result goes into the run record, into the "Application view" section of the report and into the recommendations.
 
 ## Installation
 
@@ -104,7 +283,27 @@ The report contains the findings, the steps, a "before / end of hold / end of ob
 
 ## Degradation scenarios and DR testing mode
 
-`rmqdiag scenario list` shows all scenarios: `node-drain-revive`, `rolling-restart`, `node-stop`, `node-kill`, `net-partition`, `net-degrade`, `cluster-split`, `master-loss-unsynced`, `disk-stress`, `cpu-stress`, `disk-alarm`, `memory-alarm`, `connection-storm`, `slow-consumer`, `queue-overflow`. Parameters are set with `--set key=value` (for example `--set method=app`, `--set delay_ms=300`). Without `--execute` the plan is printed and the preconditions are checked.
+`rmqdiag scenario list` shows all scenarios. Each of them is described step by step, with a sequence diagram, in [docs/scenarios.md](docs/scenarios.md).
+
+| Scenario | What it simulates | How | Needs |
+|---|---|---|---|
+| [`node-drain-revive`](docs/scenarios.md#node-drain-revive) | planned maintenance of one node | `rabbitmq-upgrade drain`, then `revive` | `--allow-actions` |
+| [`rolling-restart`](docs/scenarios.md#rolling-restart) | a cluster upgrade, node by node (`--node all`) | drain, stop, start, revive for every node | `--dr-mode` on all nodes |
+| [`node-stop`](docs/scenarios.md#node-stop) | orderly loss of a node | `systemctl stop` or `rabbitmqctl stop_app`, then start | `--dr-mode` |
+| [`node-kill`](docs/scenarios.md#node-kill) | crash of a node | `kill -9` of `beam.smp`, then start | `--dr-mode`, `systemctl` |
+| [`net-partition`](docs/scenarios.md#net-partition) | one node loses the network to the rest of the cluster | `iptables` DROP on ports 4369 and 25672 | `--dr-mode`, `iptables` |
+| [`net-degrade`](docs/scenarios.md#net-degrade) | slow or lossy network between nodes | `tc netem`: delay, jitter, loss | `--dr-mode`, `tc` |
+| [`cluster-split`](docs/scenarios.md#cluster-split) | several nodes cut off from each other at once | `iptables` on every chosen node | `--dr-mode`, `iptables` |
+| [`master-loss-unsynced`](docs/scenarios.md#master-loss-unsynced) | the queue master dies while its replica lags behind | probe backlog, restart of the replica node, stop of the master node | probe, `--dr-mode`, 3 nodes |
+| [`disk-stress`](docs/scenarios.md#disk-stress) | a slow data disk | `stress-ng --hdd` in the data directory | `--dr-mode`, `stress-ng` |
+| [`cpu-stress`](docs/scenarios.md#cpu-stress) | CPU starvation of a broker host | `stress-ng --cpu` | `--dr-mode`, `stress-ng` |
+| [`disk-alarm`](docs/scenarios.md#disk-alarm) | free-disk alarm, publishers blocked | `rabbitmqctl set_disk_free_limit` above the free space | `--dr-mode` |
+| [`memory-alarm`](docs/scenarios.md#memory-alarm) | memory alarm, publishers blocked | `rabbitmqctl set_vm_memory_high_watermark` below the usage | `--dr-mode` |
+| [`connection-storm`](docs/scenarios.md#connection-storm) | all clients of a node dropped at once | `rabbitmqctl close_all_connections` | `--dr-mode` |
+| [`slow-consumer`](docs/scenarios.md#slow-consumer) | a consumer slower than the publisher | delay in the probe consumer | probe |
+| [`queue-overflow`](docs/scenarios.md#queue-overflow) | a queue that reached `x-max-length` | probe consumer paused | probe |
+
+"Needs" lists what is required besides the agents on all nodes: `--allow-actions` and `--dr-mode` are agent flags (see below), "probe" means `--probe-addrs`. Parameters are set with `--set key=value` (for example `--set method=app`, `--set delay_ms=300`). Without `--execute` the plan is printed and the preconditions are checked.
 
 The agent injects faults on a host only when started with `--allow-actions --dr-mode --dr-host-pattern '<hostname regexp>'`; on other hosts the fault is rejected. Root commands go through `sudo -n` from the allowlist `deploy/rmqdiag-sudoers`; `iptables`, `tc` (iproute2) and `stress-ng` are required. If the CLI disappears, the agent removes the fault itself after a TTL. `cluster-split` cuts the network between several nodes at once: `--node` and `--set also=node`, `--set mode=link` (only the link between them) or `isolate`. `master-loss-unsynced` reproduces the loss of a queue master with a lagging replica: a backlog in the probe queue, a restart of the node with the replica (it comes back behind), an orderly stop of the node with the master; it needs `--probe-addrs` and the queue type `--set queue_type=classic|quorum`. Node stop and partition refuse to run if quorum would be lost (`--set allow_quorum_loss=true` overrides this on purpose).
 
