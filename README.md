@@ -12,8 +12,6 @@ rmqdiag ──HTTP + token──▶ rmqdiag-agent (rmq-01) ──▶ management 
 
 Tested on RabbitMQ 4.2 (quorum queues) and 3.13 (mirrored classic queues), three-node clusters. Not tested in Kubernetes: the management API endpoints are the same, but `drain`/`revive` must run where `rabbitmq-upgrade` is available.
 
-Note: the CLI messages and the report texts are currently in Russian.
-
 ## Installation
 
 Archives `rmqdiag_<version>_<os>_<arch>.tar.gz` are attached to [Releases](../../releases): the Linux ones contain `rmqdiag`, `rmqdiag-agent` and the `deploy/` directory, the macOS ones only `rmqdiag`. Verify the checksum:
@@ -91,17 +89,17 @@ rmqdiag scenario run node-drain-revive --node rabbit@rmq-02 --config rmqdiag.jso
 - `revive` always runs: on a `drain` error, on `Ctrl+C`, on a lost connection. If the rollback fails, the command exits with an error and prints the command to run by hand.
 - A draining node stops answering the management API, so the broker data during the drain comes from the agents of the other nodes.
 
-The report contains the findings, the steps, a "before / end of hold / end of observation" table and time charts (connections and leaders per node, consumers, messages, rate). Example findings of a real run on a three-node cluster under load (the texts are in Russian):
+The report contains the findings, the steps, a "before / end of hold / end of observation" table and time charts (connections and leaders per node, consumers, messages, rate). Example findings of a real run on a three-node cluster under load:
 
 ```
-[ВНИМАНИЕ ] Клиенты были затронуты во время drain — rabbit@rmq3
-    · соединения: упали с 15 до 9, ниже нормы 30s
-[ВНИМАНИЕ ] Клиенты не вернулись на узел после revive — rabbit@rmq3
-    · соединений на узле до: 6
-    · в конце наблюдения: 1
-[ВНИМАНИЕ ] Перекос лидеров quorum-очередей — rabbit@rmq1
-    · rabbit@rmq1: 9 лидеров, rabbit@rmq2: 4 лидеров, rabbit@rmq3: 2 лидеров
-    Что делать: `rabbitmq-queues rebalance quorum` равномерно перераспределит лидеров.
+[WARNING ] Clients were affected during the drain — rabbit@rmq3
+    · connections: fell from 15 to 9, below normal for 30s
+[WARNING ] Clients did not return to the node after revive — rabbit@rmq3
+    · connections on the node before: 6
+    · at the end of the observation: 1
+[WARNING ] Quorum queue leader skew — rabbit@rmq1
+    · rabbit@rmq1: 9 leaders, rabbit@rmq2: 4 leaders, rabbit@rmq3: 2 leaders
+    What to do: `rabbitmq-queues rebalance quorum` redistributes the leaders evenly.
 ```
 
 ## Degradation scenarios and DR testing mode
