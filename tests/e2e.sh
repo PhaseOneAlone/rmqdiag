@@ -180,6 +180,64 @@ else
   skip "metrics (from 0.2.0)"
 fi
 
+echo "== watch"
+if version_ge 0.2.0; then
+  # Traffic through the management API shows in the broker's message counters like any publisher.
+  curl -fsS -u "$rmq_user:$rmq_pass" -X PUT -H 'content-type: application/json' -d '{"durable":false}' "$mgmt_url/api/queues/%2F/rmqdiag-watch" >/dev/null
+  (
+    for _ in $(seq 1 600); do
+      curl -s -o /dev/null -u "$rmq_user:$rmq_pass" -X POST -H 'content-type: application/json' \
+        -d '{"properties":{},"routing_key":"rmqdiag-watch","payload":"x","payload_encoding":"string"}' \
+        "$mgmt_url/api/exchanges/%2F/amq.default/publish"
+      sleep 0.05
+    done
+  ) &
+  traffic_pid=$!
+  run "$bin/rmqdiag" watch --agent "$URL_ro" --interval 2s --duration 14s --out "$work/watch.json" --html "$work/watch.html"
+  kill "$traffic_pid" 2>/dev/null
+  wait "$traffic_pid" 2>/dev/null
+  expect_eq "watch exits with 0" "$RC" "0"
+  expect_contains "watch prints the samples as they come" "$OUT" "PUBLISHED/S"
+  expect_contains "watch says where the recording is" "$OUT" "Recording: $work/watch.json"
+  expect_eq "the file is a recording" "$(json_get "$work/watch.json" 'd["kind"]')" "watch"
+  check "the recording has the samples of 14 s at 2 s" test "$(json_get "$work/watch.json" 'len(d["samples"])')" -ge 6
+  # The agent scrapes every 10 s: the first rates come with its next scrape, and a sample between two scrapes repeats the rate.
+  check "the samples after the next scrape of the agent have rates" test "$(json_get "$work/watch.json" 'len([s for s in d["samples"][1:] if s.get("rates")])')" -ge 2
+  expect_eq "the first sample has no rates, there is nothing to compare with" "$(json_get "$work/watch.json" '"rates" in d["samples"][0]')" "False"
+  check "the published rate is measured" test "$(json_get "$work/watch.json" 'max(s["rates"]["published"] for s in d["samples"] if s.get("rates")) > 0')" = True
+  check "the rates of the node are recorded" test "$(json_get "$work/watch.json" 'bool(d["samples"][-1]["nodes"][0].get("rates"))')" = True
+  check "the fullest queue is recorded with its backlog" test "$(json_get "$work/watch.json" 'any(q["name"] == "/:rmqdiag-watch" and q["ready"] > 0 for s in d["samples"] for q in s.get("queues", []))')" = True
+  check "the recording keeps the last snapshot" test "$(json_get "$work/watch.json" 'len(d["last"]["nodes"])')" -eq 1
+  check "the HTML report has the charts" grep -q "Message rate, msg/s" "$work/watch.html"
+  check "the HTML report has the summary" grep -q "Over the recording" "$work/watch.html"
+  run "$bin/rmqdiag" report --from "$work/watch.json" --html "$work/watch-again.html"
+  expect_eq "a recording can be turned into a report later" "$RC" "0"
+  check "the report from the file is the same kind of page" grep -q "Over the recording" "$work/watch-again.html"
+
+  run "$bin/rmqdiag" watch --agent "$URL_noprom" --interval 1s --duration 3s --out "$work/watch-noprom.json" --no-html
+  expect_eq "watch works without the metrics plugin" "$RC" "0"
+  expect_eq "without metrics the samples have no rates" "$(json_get "$work/watch-noprom.json" 'len([s for s in d["samples"] if s.get("rates")])')" "0"
+  check "without metrics the gauges are still recorded" test "$(json_get "$work/watch-noprom.json" 'len([s for s in d["samples"] if "messages_ready" in s])')" -ge 3
+
+  run "$bin/rmqdiag" watch --agent "$URL_ro" --interval 100ms
+  expect_eq "an interval below 1 s is a usage error" "$RC" "2"
+  run "$bin/rmqdiag" watch --agent "$URL_ro" --interval 10s --duration 3s
+  expect_eq "a duration shorter than the interval is a usage error" "$RC" "2"
+  run "$bin/rmqdiag" watch --agent "$URL_ro" --interval 1s --out "$work/no-such-dir/w.json"
+  expect_eq "a destination that cannot be written stops the recording at once" "$RC" "1"
+
+  "$bin/rmqdiag" watch --agent "$URL_ro" --interval 1s --duration 0 --out "$work/watch-int.json" --no-html >"$work/watch-int.out" 2>&1 &
+  watch_pid=$!
+  sleep 5
+  kill -TERM "$watch_pid" 2>/dev/null
+  wait "$watch_pid"
+  expect_eq "stopping a recording is a normal exit" "$?" "0"
+  expect_eq "a stopped recording says so" "$(json_get "$work/watch-int.json" 'd.get("interrupted")')" "True"
+  check "a stopped recording keeps what it has" test "$(json_get "$work/watch-int.json" 'len(d["samples"])')" -ge 3
+else
+  skip "watch (from 0.2.0)"
+fi
+
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
 expect_eq "a wrong token is refused" "$RC" "1"
@@ -201,6 +259,10 @@ check "queue-overflow: the broker rejected publishes" test "$(json_get "$work/qo
 check "queue-overflow: the finding says so" test "$(json_get "$work/qo.json" 'len([f for f in d["findings"] if f["rule_id"]=="scenario-queue-overflow/publishers-rejected"])')" -eq 1
 expect_eq "queue-overflow: every step succeeded" "$(json_get "$work/qo.json" 'all(s["ok"] for s in d["steps"])')" "True"
 check "queue-overflow: the HTML report exists" test -s "$work/qo.html"
+if version_ge 0.2.0; then
+  check "queue-overflow: the samples of the run carry the message rates" test "$(json_get "$work/qo.json" 'len([s for s in d["samples"] if s.get("rates")])')" -ge 1
+  check "queue-overflow: the report draws the rates of the broker's counters" grep -q "Message rate, msg/s" "$work/qo.html"
+fi
 expect_eq "the probe queue is deleted afterwards" "$(api /api/queues | python3 -I -c 'import json,sys; print(len([q for q in json.load(sys.stdin) if q["name"].startswith("rmqdiag.probe")]))')" "0"
 
 run "$bin/rmqdiag" scenario run queue-overflow --agent "$URL_ro" --probe-addrs "$amqp_addr" --set max_length=50 --set rate=100 --set overflow=drop-head \
