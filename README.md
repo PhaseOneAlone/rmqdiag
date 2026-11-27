@@ -319,6 +319,16 @@ The probe `--probe-addrs amqp://rmq-01:5672,rmq-02:5672/vhost` (user and passwor
 
 Node down; memory and disk alarms and approaching them; network partitions; file descriptors, sockets and Erlang processes; slow fsync; node in drain; a queue that is not running, has no consumers, has a backlog or a large unacked count; blocked publishing connections; quorum queue leader skew; federation not `running`; host disk, iowait, load and memory; incomplete data collection. The thresholds are heuristics: tune them to the load of the cluster.
 
+## Verifying a release
+
+The archives of a release are checked before and after publication by the scripts in [tests/](tests/): checksums, the contents of every archive, the type of every binary (static Linux ELF, macOS Mach-O), no build paths or internal names inside, the version the binary reports, and an end-to-end run against a real RabbitMQ (snapshot, analysis, the probe scenarios, fault injection with its guards, the TTL dead-man switch, `dr abort`). To check a published release yourself:
+
+```bash
+tests/verify-published.sh v0.1.1      # downloads the assets without credentials and checks them
+```
+
+`tests/verify-assets.sh DIR TAG` checks archives you already have; `tests/local-docker.sh DIR TAG` also runs the end-to-end part in docker (needs docker, it starts a RabbitMQ container).
+
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md).

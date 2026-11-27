@@ -1,0 +1,15 @@
+cluster-split
+connection-storm
+cpu-stress
+disk-alarm
+disk-stress
+master-loss-unsynced
+memory-alarm
+net-degrade
+net-partition
+node-drain-revive
+node-kill
+node-stop
+queue-overflow
+rolling-restart
+slow-consumer
