@@ -362,6 +362,41 @@ else
   skip "api fields (from 0.2.1)"
 fi
 
+echo "== health checks"
+if version_ge 0.2.1; then
+  run "$bin/rmqdiag" health --agent "$URL_ro"
+  expect_eq "health on a healthy broker exits with 0" "$RC" "0"
+  expect_contains "health names the node" "$OUT" "$node"
+  expect_contains "health lists the checks by stage" "$OUT" "before stopping the node"
+  expect_contains "health sums the nodes up" "$OUT" "Nodes: 1 ok, 0 failed, 0 could not be checked"
+
+  run "$bin/rmqdiag" health --agent "$URL_ro" --format json --port 5672 --cert-days 60
+  expect_eq "health --format json exits with 0" "$RC" "0"
+  echo "$OUT" >"$work/health.json"
+  expect_eq "the JSON has one node, the node of the broker" "$(json_get "$work/health.json" 'len(d) == 1 and d[0]["node"] == "'"$node"'"')" "True"
+  check "no check failed or broke" test "$(json_get "$work/health.json" 'all(c["status"] in ("ok", "skipped") for c in d[0]["checks"])')" = True
+  check "the quorum check is there and says it is safe" test "$(json_get "$work/health.json" '[c["status"] for c in d[0]["checks"] if c["id"] == "quorum-critical"] == ["ok"]')" = True
+  check "the listener of the port asked for is checked" test "$(json_get "$work/health.json" '[c["status"] for c in d[0]["checks"] if c["id"] == "port-5672"] == ["ok"]')" = True
+  check "the certificate window is the one asked for" test "$(json_get "$work/health.json" 'any("60 days" in c["title"] for c in d[0]["checks"])')" = True
+
+  run "$bin/rmqdiag" health --agent "$URL_ro" --port 9999
+  expect_eq "a port without a listener fails the check: exit code 3" "$RC" "3"
+  expect_contains "the failure names the port" "$OUT" "9999"
+  expect_contains "the failed check is marked" "$OUT" "FAILED"
+  run "$bin/rmqdiag" health --agent "$URL_ro" --node "rabbit@no-such-node"
+  expect_eq "an unknown node is a usage error" "$RC" "2"
+  run "$bin/rmqdiag" health --agent "$URL_ro" --format yaml
+  expect_eq "an unknown format is a usage error" "$RC" "2"
+  run "$bin/rmqdiag" health --agent "$URL_noprom"
+  expect_eq "the agent without the metrics plugin answers the health checks too" "$RC" "0"
+
+  check "the agent endpoint refuses a request without a token" bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' '$URL_ro/v1/healthchecks')\" = 401 ]"
+  check "the agent endpoint answers with the token" bash -c "curl -fsS -H 'Authorization: Bearer $token' '$URL_ro/v1/healthchecks' | grep -q '\"checks\"'"
+  check "the agent endpoint refuses nonsense" bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer $token' '$URL_ro/v1/healthchecks?cert_days=0')\" = 400 ]"
+else
+  skip "health checks (from 0.2.1)"
+fi
+
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
 expect_eq "a wrong token is refused" "$RC" "1"

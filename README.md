@@ -47,6 +47,7 @@ The CLI talks to RabbitMQ only through the agents (the management API on the age
 | `GET /healthz` | liveness, no token needed |
 | `GET /v1/info` | node name, host name, host addresses, available actions and tools, injected faults |
 | `GET /v1/snapshot?scope=all\|broker\|host\|metrics` | broker state (management API: overview, nodes, queues, connections, channels, consumers, federation links), host state (`/proc`: CPU, iowait, load, memory; disk) and metrics (the `rabbitmq_prometheus` plugin: counters, gauges and rates over the last 30 seconds) |
+| `GET /v1/healthchecks?cert_days=N&port=P` | the RabbitMQ health checks of the node of the agent (alarms, listeners, virtual hosts, certificates, quorum and mirror safety) |
 | `POST /v1/actions/NAME` | run an allowlisted action (`drain`, `revive`, `node-stop`, `net-partition`, ...) |
 | `POST /v1/actions/NAME/revert` | undo a fault |
 | `GET /v1/faults`, `DELETE /v1/faults` | list injected faults, remove all of them |
@@ -281,10 +282,23 @@ rmqdiag watch    --config rmqdiag.json --duration 30m         # record rates, ba
 | `analyze` | findings with evidence and a "what to do" hint; `--html`, `--format json`, `--from`, `--fail-on` |
 | `snapshot` | cluster snapshot as JSON |
 | `watch` | record the cluster over time (rates, backlog, connections, memory) to JSON and an HTML report with charts |
+| `health` | the RabbitMQ health checks on every node: alarms, listeners, virtual hosts, certificates, is it safe to stop the node |
 | `scenario list` / `scenario run` | degradation scenarios |
 | `report --from file.json` | HTML report from a snapshot, a scenario run record or a recording |
 
 Exit codes: `0` — done, `1` — error, `2` — invalid arguments, `3` — findings at or above `--fail-on`. The management API statistics refresh about every 5 seconds, so a snapshot interval below `5s` brings no new data.
+
+## Health checks (`health`)
+
+`rmqdiag health` asks every node the health checks of RabbitMQ itself (the management API, `/api/health/checks/...`), in the order of the monitoring guide: alarms in the cluster and on the node, the AMQP listener (and any port you name with `--port`), virtual hosts, certificates that expire within `--cert-days` (30 by default) and, last, whether it is safe to stop the node: no quorum queue (and no metadata store) loses its quorum, no unsynchronised mirror loses messages. A check is answered by the node the agent sits on, so the report is per node.
+
+```bash
+rmqdiag health --config rmqdiag.json                          # every node
+rmqdiag health --config rmqdiag.json --node rabbit@rmq-02     # before stopping it
+rmqdiag health --config rmqdiag.json --port 5672 --cert-days 60 --format json
+```
+
+A check is `ok`, `FAILED` (RabbitMQ says it does not pass, with the alarms, queues or virtual hosts it names), `skipped` (this RabbitMQ has no such check: 4.0 removed mirrored queues) or `ERROR` (it could not be run: the node does not answer, wrong login). Exit code `0` — all passed, `1` — some check could not be run, `3` — some check failed. The scenarios that stop, kill or cut off a node run the same quorum checks as a precondition and refuse a node that RabbitMQ calls critical, unless `--set allow_quorum_loss=true` ([details](docs/scenarios.md#common-preconditions-and-findings)). Agents of earlier versions have no health checks and are reported as such.
 
 ## Recording over time (`watch`)
 
@@ -371,7 +385,7 @@ Node down; memory and disk alarms and approaching them; network partitions; file
 
 ## Verifying a release
 
-The archives of a release are checked before and after publication by the scripts in [tests/](tests/): checksums, the contents of every archive, the type of every binary (static Linux ELF, macOS Mach-O), no build paths or internal names inside, the version the binary reports, and an end-to-end run against a real RabbitMQ (snapshot, analysis, metrics, a recording with `watch`, the probe scenarios, fault injection with its guards, the TTL dead-man switch, `dr abort`). To check a published release yourself:
+The archives of a release are checked before and after publication by the scripts in [tests/](tests/): checksums, the contents of every archive, the type of every binary (static Linux ELF, macOS Mach-O), no build paths or internal names inside, the version the binary reports, and an end-to-end run against a real RabbitMQ (snapshot, analysis, metrics, a recording with `watch`, the health checks, the probe scenarios, fault injection with its guards, the TTL dead-man switch, `dr abort`) and a run against a three-node cluster (the health checks and the scenarios' refusal to stop a node that a queue depends on). To check a published release yourself:
 
 ```bash
 tests/verify-published.sh v0.2.0      # downloads the assets without credentials and checks them

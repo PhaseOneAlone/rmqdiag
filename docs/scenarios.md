@@ -32,6 +32,7 @@ Defaults: `--hold 60s`, `--settle 120s`, `--interval 5s`. Without `--execute` no
 - the node is not found in the cluster or is not running;
 - some node is in drain mode or has a memory or disk alarm;
 - the action removes a node (`node-stop`, `node-kill`, `net-partition`) and the rest would lose the quorum, unless `--set allow_quorum_loss=true`;
+- the action removes a node and RabbitMQ's own health check `node-is-quorum-critical` (or, before 4.0, `node-is-mirror-sync-critical`) says that the node is the one a queue depends on, unless `--set allow_quorum_loss=true`; `rolling-restart` asks the same about every node (see [`rmqdiag health`](../README.md#health-checks-health));
 - the agent of the node does not allow the action (no `--allow-actions`, no `--dr-mode`, or the host name does not match `--dr-host-pattern`);
 - the host lacks a required tool (`systemctl`, `iptables`, `tc`, `stress-ng`);
 - the agents did not report host addresses (needed by the network scenarios: agents are required on all nodes).
