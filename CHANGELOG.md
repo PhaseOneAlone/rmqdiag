@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.1 — unreleased
+
+- New data from the management API, each field checked on RabbitMQ 4.2 and 3.13: the negotiated heartbeat of every connection, the channels and the state of connections (`flow`), `net_ticktime`, the RabbitMQ and Erlang versions of every node, the memory breakdown of every node (`/api/nodes/NODE/memory`), the feature flags and the deprecated features in use, and per queue the redelivery and `basic.get` rates and the consumer capacity. Old snapshots still load; the snapshot gets new optional fields.
+- New findings: `connection-heartbeat-off` and `connection-heartbeat-short` (no heartbeat, or shorter than 5 seconds), `connection-channels`, `connection-flow`, `erlang-versions` and `rabbitmq-versions` (versions that differ between the nodes), `feature-flags` (stable flags that are off) and `feature-flags-experimental` (experimental ones that are on), `deprecated-features`, `memory-breakdown` (names the biggest consumers of the memory of a node that is above half of its limit), `queue-redeliveries`, `basic-get`, `consumer-capacity`. `queue-backlog` now shows the consumer capacity, and `net-ticktime` works without the metrics plugin.
+- `status` shows the version of every node; the HTML report has a version column and a "Memory by category" table.
+- RabbitMQ 3.13 reports fewer deprecated features in use than 4.x does (a transient non-exclusive queue and a global `basic.qos` are not listed), so no finding there does not prove that nothing relies on them.
+- Release checks: the end-to-end run covers the new fields and findings against a live broker (connections with and without a heartbeat and with many channels, a queue read with `basic.get` in a loop, a deprecated feature in use) and against a saved snapshot for what a single node cannot show (a second node with other versions, a flag that is off, memory near the limit, flow control).
+
 ## v0.2.0 — 2026-11-27
 
 - Metrics: the agent reads the `rabbitmq_prometheus` plugin (port 15692) in the background every 10 seconds and serves counters, gauges and rates in a new snapshot area `metrics` (agent flags `--prometheus-url`, `--prometheus-interval`; `--prometheus-url ''` switches it off). `status` and the HTML report show per node the published, confirmed, delivered, acknowledged, redelivered and unroutable messages per second and the connection and channel churn. Enable the plugin with `rabbitmq-plugins enable rabbitmq_prometheus`; without it everything works as before. Agents of 0.1.x answer 400 to the new area and the CLI ignores it.

@@ -238,6 +238,130 @@ else
   skip "watch (from 0.2.0)"
 fi
 
+echo "== api fields: connections, versions, feature flags, memory"
+if version_ge 0.2.1; then
+  new_rules='connection-heartbeat-off connection-heartbeat-short connection-channels connection-flow erlang-versions rabbitmq-versions feature-flags feature-flags-experimental memory-breakdown queue-redeliveries basic-get consumer-capacity'
+  rules_of() { python3 -I -c 'import json,sys; print(" ".join(sorted({f["rule_id"] for f in json.loads(sys.argv[1])})))' "$1"; }
+  run "$bin/rmqdiag" analyze --agent "$URL_ro" --format json
+  silent=1
+  for r in $new_rules; do contains " $(rules_of "$OUT") " " $r " && { silent=0; echo "      unexpected: $r" >&2; }; done
+  expect_eq "a quiet broker has none of the new findings" "$silent" "1"
+
+  # What the snapshot carries about the broker itself.
+  run "$bin/rmqdiag" snapshot --agent "$URL_ro" -o "$work/snap-f.json"
+  expect_eq "the node reports its RabbitMQ version" "$(json_get "$work/snap-f.json" 'd["nodes"][0]["rabbitmq_version"] == d["cluster"]["rabbitmq_version"]')" "True"
+  expect_eq "the node reports net_ticktime" "$(json_get "$work/snap-f.json" 'd["nodes"][0]["net_ticktime"]')" "60"
+  check "the node has a memory breakdown that adds up" test "$(json_get "$work/snap-f.json" 'd["nodes"][0]["memory_breakdown"]["total"] > 0 and {"binary", "code"} <= set(d["nodes"][0]["memory_breakdown"]["categories"])')" = True
+  check "the Erlang version of the node is known (from the node or from its metrics)" test "$(json_get "$work/snap-m.json" 'bool(d["nodes"][0].get("erlang_version") or d["metrics"][0].get("erlang_version"))')" = True
+  check "the feature flags are listed, some enabled" test "$(json_get "$work/snap-f.json" 'len(d["feature_flags"]) > 5 and any(f["state"] == "enabled" for f in d["feature_flags"])')" = True
+  check "the deprecated features are listed with their phase" test "$(json_get "$work/snap-f.json" 'len(d["deprecated_features"]) >= 3 and all(f["phase"] for f in d["deprecated_features"])')" = True
+  run "$bin/rmqdiag" status --agent "$URL_ro"
+  expect_contains "status has the versions column" "$OUT" "VERSION"
+  expect_contains "status shows the Erlang version" "$OUT" ", Erlang "
+  run "$bin/rmqdiag" analyze --agent "$URL_ro" --html "$work/report-f.html"
+  check "the report has the versions and the memory table" bash -c "grep -q '<th>Version</th>' '$work/report-f.html' && grep -q 'Memory by category' '$work/report-f.html'"
+
+  # Live connections: no heartbeat and many channels; a heartbeat of 3 s. The management stats
+  # lag by a few seconds, so wait until the channels show.
+  amqp_hostport="${amqp_addr#amqp://}"
+  python3 -I "$here/amqp_idle.py" "${amqp_hostport%%:*}" "${amqp_hostport##*:}" "$rmq_user" "$rmq_pass" e2e-no-heartbeat 0 40 120 >"$work/idle-1.log" 2>&1 &
+  idle_a=$!
+  python3 -I "$here/amqp_idle.py" "${amqp_hostport%%:*}" "${amqp_hostport##*:}" "$rmq_user" "$rmq_pass" e2e-short-heartbeat 3 1 120 >"$work/idle-2.log" 2>&1 &
+  idle_b=$!
+  agent_pids+=("$idle_a" "$idle_b")
+  seen=0
+  for _ in $(seq 1 30); do
+    "$bin/rmqdiag" snapshot --agent "$URL_ro" -o "$work/snap-c.json" >/dev/null 2>&1
+    if [ "$(json_get "$work/snap-c.json" 'len([c for c in d.get("connections") or [] if c.get("client_connection_name") == "e2e-no-heartbeat" and c["channels"] >= 40])')" = 1 ]; then seen=1; break; fi
+    sleep 2
+  done
+  expect_eq "the test connections and their channels show in the snapshot" "$seen" "1"
+  expect_eq "a connection that asked for no heartbeat has heartbeat_s 0" "$(json_get "$work/snap-c.json" '[c["heartbeat_s"] for c in d["connections"] if c.get("client_connection_name") == "e2e-no-heartbeat"][0]')" "0"
+  expect_eq "a connection that asked for 3 s has heartbeat_s 3" "$(json_get "$work/snap-c.json" '[c["heartbeat_s"] for c in d["connections"] if c.get("client_connection_name") == "e2e-short-heartbeat"][0]')" "3"
+  run "$bin/rmqdiag" analyze --agent "$URL_ro" --format json
+  check "no heartbeat is reported" test "$(python3 -I -c 'import json,sys; print(any(f["rule_id"] == "connection-heartbeat-off" and "e2e-no-heartbeat" in json.dumps(f) for f in json.loads(sys.argv[1])))' "$OUT")" = True
+  check "a short heartbeat is reported" test "$(python3 -I -c 'import json,sys; print(any(f["rule_id"] == "connection-heartbeat-short" and "e2e-short-heartbeat" in json.dumps(f) for f in json.loads(sys.argv[1])))' "$OUT")" = True
+  check "40 channels on one connection are reported" test "$(python3 -I -c 'import json,sys; print(any(f["rule_id"] == "connection-channels" for f in json.loads(sys.argv[1])))' "$OUT")" = True
+  kill "$idle_a" "$idle_b" 2>/dev/null
+  wait "$idle_a" "$idle_b" 2>/dev/null
+
+  # basic.get in a loop, on a queue whose message keeps coming back: the management API does exactly that.
+  curl -fsS -u "$rmq_user:$rmq_pass" -X PUT -H 'content-type: application/json' -d '{"durable":true}' "$mgmt_url/api/queues/%2F/rmqdiag-get" >/dev/null
+  curl -fsS -u "$rmq_user:$rmq_pass" -X POST -H 'content-type: application/json' \
+    -d '{"properties":{},"routing_key":"rmqdiag-get","payload":"x","payload_encoding":"string"}' "$mgmt_url/api/exchanges/%2F/amq.default/publish" >/dev/null
+  get_pids=()
+  for _ in 1 2 3; do
+    (
+      while :; do
+        curl -s -o /dev/null -u "$rmq_user:$rmq_pass" -X POST -H 'content-type: application/json' \
+          -d '{"count":1,"ackmode":"ack_requeue_true","encoding":"auto"}' "$mgmt_url/api/queues/%2F/rmqdiag-get/get"
+      done
+    ) &
+    get_pids+=("$!")
+  done
+  agent_pids+=("${get_pids[@]}")
+  # The rates of the management API are sampled every few seconds and jump between zero and the real value, so
+  # each finding is looked for on its own over a minute.
+  found_get=0
+  found_redelivered=0
+  for _ in $(seq 1 40); do
+    run "$bin/rmqdiag" analyze --agent "$URL_ro" --format json
+    python3 -I -c 'import json,sys; sys.exit(0 if any(f["rule_id"] == "basic-get" and f["subject"] == "/:rmqdiag-get" for f in json.loads(sys.argv[1])) else 1)' "$OUT" && found_get=1
+    python3 -I -c 'import json,sys; sys.exit(0 if any(f["rule_id"] == "queue-redeliveries" and f["subject"] == "/:rmqdiag-get" for f in json.loads(sys.argv[1])) else 1)' "$OUT" && found_redelivered=1
+    [ "$found_get$found_redelivered" = 11 ] && break
+    sleep 1.5
+  done
+  kill "${get_pids[@]}" 2>/dev/null
+  wait "${get_pids[@]}" 2>/dev/null
+  expect_eq "basic.get in a loop is reported for the queue" "$found_get" "1"
+  expect_eq "a message that keeps coming back is reported for the queue" "$found_redelivered" "1"
+
+  # A transient queue that is not exclusive is a deprecated feature in use; RabbitMQ 3.13 does not detect it.
+  case "$(api /api/overview | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["rabbitmq_version"])')" in
+    3.*) skip "deprecated features in use (RabbitMQ 3.13 does not detect them)" ;;
+    *)
+      run "$bin/rmqdiag" analyze --agent "$URL_ro" --format json
+      check "a transient non-exclusive queue is a deprecated feature in use" test "$(python3 -I -c 'import json,sys; print(any(f["rule_id"] == "deprecated-features" and f["subject"] == "transient_nonexcl_queues" for f in json.loads(sys.argv[1])))' "$OUT")" = True
+      ;;
+  esac
+
+  # What a live broker cannot be made to show here (a second node, a flag that is off, memory near the limit)
+  # is checked on a saved snapshot: the analysis does not need a cluster.
+  python3 -I - "$work/snap-f.json" "$work/patched.json" <<'PY'
+import copy, json, sys
+d = json.load(open(sys.argv[1]))
+n0 = d["nodes"][0]
+n0["rabbitmq_version"], n0["erlang_version"] = "4.2.9", "27.3.4"
+n0["mem_limit"], n0["mem_used"] = 1000 << 20, 700 << 20
+n0["memory_breakdown"] = {"strategy": "rss", "total": 700 << 20, "categories": {"binary": 500 << 20, "code": 50 << 20, "other_system": 40 << 20}}
+n1 = copy.deepcopy(n0)
+n1["name"], n1["rabbitmq_version"], n1["erlang_version"] = "rabbit@other-node", "4.3.0", "26.2.5"
+n1["memory_breakdown"] = None
+d["nodes"].append(n1)
+d["feature_flags"] = [
+    {"name": "rabbitmq_4.2.0", "state": "disabled", "stability": "stable", "desc": "Allows rolling upgrades to 4.2.x"},
+    {"name": "some_experiment", "state": "enabled", "stability": "experimental"},
+]
+d["deprecated_features"] = [{"name": "global_qos", "phase": "permitted_by_default", "state": "permitted", "used": True}]
+conn = {"name": "c", "vhost": "/", "user": "app", "peer_host": "10.0.0.5", "peer_port": 5000, "node": n0["name"], "state": "flow",
+        "protocol": "AMQP 0-9-1", "channels": 1, "connected_at_ms": 0, "heartbeat_s": 30}
+d["connections"] = [dict(conn, name="c%d" % i) for i in range(5)]
+d["queues"] = [{"vhost": "/", "name": "slow", "type": "classic", "node": n0["name"], "state": "running", "messages_ready": 2000, "messages": 2000,
+                "consumers": 2, "consumer_capacity": 0.2}]
+json.dump(d, open(sys.argv[2], "w"))
+PY
+  run "$bin/rmqdiag" analyze --from "$work/patched.json" --format json --fail-on warning
+  expect_eq "a snapshot with warnings fails --fail-on warning" "$RC" "3"
+  patched_rules="$(rules_of "$OUT")"
+  for r in memory-breakdown erlang-versions rabbitmq-versions feature-flags feature-flags-experimental deprecated-features connection-flow consumer-capacity; do
+    expect_contains "the saved snapshot shows $r" " $patched_rules " " $r "
+  done
+  check "the memory finding names the biggest part" test "$(python3 -I -c 'import json,sys; print(any(f["rule_id"] == "memory-breakdown" and "message payloads" in f["detail"] for f in json.loads(sys.argv[1])))' "$OUT")" = True
+  check "the version findings catch both Erlang and RabbitMQ" test "$(python3 -I -c 'import json,sys; print(len([f for f in json.loads(sys.argv[1]) if f["rule_id"] in ("erlang-versions", "rabbitmq-versions")]))' "$OUT")" = 2
+else
+  skip "api fields (from 0.2.1)"
+fi
+
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
 expect_eq "a wrong token is refused" "$RC" "1"
