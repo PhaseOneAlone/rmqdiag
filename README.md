@@ -3,7 +3,7 @@
 The tool checks how a RabbitMQ cluster works and how applications use it, runs degradation scenarios (for example `drain`/`revive` of a node) and builds a report of what happened.
 
 - **`rmqdiag`** — the CLI, the main tool: collects data, finds problems, runs scenarios, builds HTML reports.
-- **`rmqdiag-agent`** — an agent on every RabbitMQ host: gives the CLI a snapshot of the broker (management API) and of the host (CPU, iowait, load, memory, disk) and, with `--allow-actions`, runs allowlisted actions (`drain`, `revive`).
+- **`rmqdiag-agent`** — an agent on every RabbitMQ host: gives the CLI a snapshot of the broker (management API) and of the host (CPU, iowait, load, memory, disk) and, with `--allow-actions`, runs allowlisted actions (`drain`, `revive`, `await-quorum`, `rebalance`).
 
 The architecture, the life of a scenario and the safety model are described in [How it works](#how-it-works); every scenario has its own sequence diagram in [docs/scenarios.md](docs/scenarios.md).
 
@@ -36,7 +36,7 @@ flowchart TB
     end
 
     CLI -->|"HTTP + bearer token<br/>GET snapshot, POST actions,<br/>GET and DELETE faults"| AGS
-    AGS -->|"each agent serves the node on its own host:<br/>management API :15672 (read-only user), metrics :15692,<br/>/proc and disk, allowlisted commands: rabbitmq-upgrade, rabbitmqctl,<br/>systemctl, iptables, tc, stress-ng"| CL
+    AGS -->|"each agent serves the node on its own host:<br/>management API :15672 (read-only user), metrics :15692,<br/>/proc and disk, allowlisted commands: rabbitmq-upgrade, rabbitmq-queues,<br/>rabbitmqctl, systemctl, iptables, tc, stress-ng"| CL
     PRB -->|"AMQP :5672<br/>like an ordinary application"| CL
 ```
 
@@ -254,7 +254,7 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 
 **Host network and links.** On Linux the agent also reads, from `/proc`, the TCP sockets of the host by state (established, `TIME_WAIT`, `CLOSE_WAIT`), the connections waiting in the accept queue of a listening port, the kernel counters of connections dropped because that queue was full and of retransmitted segments, and the settings the connections depend on (`net.core.somaxconn`, `tcp_max_syn_backlog`, `tcp_fin_timeout`, the keepalive timers, `ip_local_port_range`); whether the kernel thinks its clock is synchronised comes from `adjtimex`. Every `--link-interval` (15 seconds by default, `0` switches it off) the agent opens a few TCP connections to the distribution port of every other running node: opening one takes one round trip, so the min, median and max show the latency of the link and a failed connection shows loss or an unreachable node. The agent measures in the background and hands the last result over, so a snapshot is not slowed down; the connections only open and close and leave nothing in the broker log. The findings (`host-*`, `listener-backlog`, `node-link-latency`, `node-link-loss`) use the thresholds of the RabbitMQ networking and clustering guides: the round trip under 1 ms is a LAN, 1-10 ms is typical of availability zones, 10-100 ms is viable across data centers, above 100 ms or with visible loss is not recommended for clustering.
 
-The agent runs as the `rabbitmq` user so that `rabbitmq-upgrade` can read the Erlang cookie. Without a token the agent listens only on `127.0.0.1` and refuses to start on any other address. Actions are enabled with `--allow-actions` (commented out in the unit) and also require a token. The list of actions is fixed and their arguments are validated: the client never sends a command line.
+The agent runs as the `rabbitmq` user so that `rabbitmq-upgrade` and `rabbitmq-queues` can read the Erlang cookie. Without a token the agent listens only on `127.0.0.1` and refuses to start on any other address. Actions are enabled with `--allow-actions` (commented out in the unit) and also require a token. The list of actions is fixed and their arguments are validated: the client never sends a command line.
 
 For a broker that is not on a VM (for example in Kubernetes) run the agent next to `kubectl port-forward` to the management API: `rmqdiag-agent --mgmt-url http://127.0.0.1:15672 --no-host-metrics`. There will be no host metrics and no actions, only the broker state.
 
@@ -376,7 +376,7 @@ The report contains the findings, the steps, a "before / end of hold / end of ob
 | Scenario | What it simulates | How | Needs |
 |---|---|---|---|
 | [`node-drain-revive`](docs/scenarios.md#node-drain-revive) | planned maintenance of one node | `rabbitmq-upgrade drain`, then `revive` | `--allow-actions` |
-| [`rolling-restart`](docs/scenarios.md#rolling-restart) | a cluster upgrade, node by node (`--node all`) | drain, stop, start, revive for every node | `--dr-mode` on all nodes |
+| [`rolling-restart`](docs/scenarios.md#rolling-restart) | a cluster upgrade as in the upgrade guide, node by node (`--node all`) | drain, stop, start, revive for every node, `await_online_quorum_plus_one` after each, `rabbitmq-queues rebalance` at the end | `--dr-mode` on all nodes |
 | [`node-stop`](docs/scenarios.md#node-stop) | orderly loss of a node | `systemctl stop` or `rabbitmqctl stop_app`, then start | `--dr-mode` |
 | [`node-kill`](docs/scenarios.md#node-kill) | crash of a node | `kill -9` of `beam.smp`, then start | `--dr-mode`, `systemctl` |
 | [`net-partition`](docs/scenarios.md#net-partition) | one node loses the network to the rest of the cluster | `iptables` DROP on ports 4369 and 25672 | `--dr-mode`, `iptables` |

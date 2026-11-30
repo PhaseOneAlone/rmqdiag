@@ -110,7 +110,7 @@ sequenceDiagram
 
 ## `rolling-restart`
 
-A cluster upgrade done the usual way: node by node, drain, stop, start, revive. Shows whether clients and queues survive the whole cycle and whether the load comes back evenly. Pass `--node all`; agents with `--dr-mode` are required on every node.
+A cluster upgrade done the way the RabbitMQ upgrade guide describes it: node by node, drain, stop, start, revive, and before the next node is touched the wait `rabbitmq-upgrade await_online_quorum_plus_one` (before RabbitMQ 4.0, with mirrored classic queues, also `await_online_synchronized_mirror`) and RabbitMQ's own check that the next node is safe to stop; after the last node `rabbitmq-queues rebalance all` puts the queue leaders back in balance. Shows whether clients and queues survive the whole cycle and whether the load comes back evenly. Pass `--node all`; agents with `--dr-mode` are required on every node.
 
 ```bash
 rmqdiag scenario run rolling-restart --node all --execute --hold 30s --set pause=30s --settle 3m
@@ -137,25 +137,35 @@ sequenceDiagram
         end
         CLI->>A: POST /v1/actions/revive
         A->>N: rabbitmq-upgrade revive
-        Note over CLI,N: pause (--set pause, 30 s) before the next node
+        Note over CLI,N: pause (--set pause, 30 s)
+        CLI->>A: POST /v1/actions/await-quorum (timeout_seconds)
+        A->>N: rabbitmq-upgrade await_online_quorum_plus_one
+        CLI->>AG: health checks of the next node, until it is safe to stop
+        Note over CLI,N: if the queues do not recover within --set await_timeout, the cycle stops here
     end
+    CLI->>A: POST /v1/actions/rebalance (type) on the last node
+    A->>N: rabbitmq-queues rebalance all
     Note over CLI,AG: recovery step: make sure every node is started and revived
     loop every --interval for --settle
         CLI->>AG: snapshot
     end
 ```
 
-**Parameters.** `--hold`: how long each node stays stopped. `--set method=service|app` (default `service`; `app` is `rabbitmqctl stop_app`). `--set pause=30s`: pause after each node. `--set nodes_limit=N`: restart only the first N nodes by name. `--set allow_quorum_loss=true`.
+**Parameters.** `--hold`: how long each node stays stopped. `--set method=service|app` (default `service`; `app` is `rabbitmqctl stop_app`). `--set pause=30s`: pause after each node. `--set nodes_limit=N`: restart only the first N nodes by name. `--set await_quorum=true|false` (default `true`): the wait after each node. `--set await_timeout=5m` (1 second to 9 minutes): how long the wait may take; when it is over the cycle stops and the next node stays as it is. `--set rebalance=all|quorum|stream|classic|none` (default `all`; `classic` exists only before 4.0, `none` skips the step). `--set allow_quorum_loss=true` also skips the waits: a queue with two replicas is at its minimum all the time, so waiting for more would never end.
 
-**Preconditions.** `--node all`; every node is running, none is in drain, no alarms; stopping one node keeps the quorum; every agent allows `drain`, `revive` and `node-stop`; `pause` and `nodes_limit` are valid.
+**Preconditions.** `--node all`; every node is running, none is in drain, no alarms; stopping one node keeps the quorum; every agent allows `drain`, `revive` and `node-stop`, and, unless the steps are switched off, knows `await-quorum` and `rebalance` (agents of earlier versions do not: update them or pass `--set await_quorum=false --set rebalance=none`); `pause`, `nodes_limit`, `await_timeout` and `rebalance` are valid.
 
 **Rollback.** On any error or `Ctrl+C` the recovery step starts every node that was stopped and revives every node.
+
+**Output.** The step output has one line per node with the time of the wait, and after the last node the leaders of the replicated queues (quorum queues, streams and, before 4.0, mirrored classic queues) by node: before the cycle, after the cycle and, from the answer of RabbitMQ, after the rebalance.
 
 **Checks.**
 
 | Finding | Severity | When |
 |---|---|---|
 | Rolling restart was interrupted | critical | the cycle stopped on an error; the step output shows the node and the command |
+| The cycle stopped: the queues did not regain their quorum | critical | `await_online_quorum_plus_one` (or RabbitMQ's check of the next node) did not pass within `await_timeout`; the next node was not touched |
+| The queue leaders were not rebalanced after the cycle | warning | all nodes were restarted, but `rabbitmq-queues rebalance` failed |
 | Clients were affected during the restart | info, warning from 30 s | connections or consumers dipped during the cycle |
 | There was not a single consumer in the cluster | warning | at least one snapshot had zero consumers |
 | The rollback did not bring all the nodes back / The node did not return to a working state | critical | a node is stopped or still draining at the end |

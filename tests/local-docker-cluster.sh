@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # The checks that need a cluster: three RabbitMQ containers, and the Linux binaries in a fourth one.
+# The rolling restart of the upgrade guide needs agents next to the brokers, so the binaries are in the
+# broker containers too and an agent runs in each of them for that part.
 #   tests/local-docker-cluster.sh DIST_DIR TAG
 #   RMQ_IMAGE   image of the brokers (default rabbitmq:4.2-management)
 set -uo pipefail
@@ -32,11 +34,12 @@ rand() { python3 -I -c 'import secrets; print(secrets.token_hex(12))'; }
 user="rmqdiag-ci"
 pass="$(rand)"
 cookie="$(rand)"
+agent_token="$(rand)"
 
 echo "######## a cluster of three nodes ($image)"
 docker network create "$net" >/dev/null || exit 2
 for n in "${nodes[@]}"; do
-  docker run -d --name "$n" --hostname "$n" --network "$net" -e RABBITMQ_ERLANG_COOKIE="$cookie" \
+  docker run -d --name "$n" --hostname "$n" --network "$net" -v "$bins:/bin-dir:ro" -e RABBITMQ_ERLANG_COOKIE="$cookie" \
     -e RABBITMQ_DEFAULT_USER="$user" -e RABBITMQ_DEFAULT_PASS="$pass" "$image" >/dev/null || exit 2
 done
 # The image writes the Erlang cookie from the environment, and now and then a node stops at the first start
@@ -67,6 +70,23 @@ status=0
 echo
 echo "######## the cluster is up"
 docker exec "$runner" bash /tests/cluster-e2e.sh /bin-dir up || status=1
+echo
+echo "######## the nodes are restarted one by one, as in the upgrade guide"
+agent_urls=""
+for n in "${nodes[@]}"; do
+  docker exec -d -e RMQDIAG_TOKEN="$agent_token" -e RMQDIAG_MGMT_USER="$user" -e RMQDIAG_MGMT_PASSWORD="$pass" "$n" \
+    sh -c "/bin-dir/rmqdiag-agent --listen 0.0.0.0:9419 --mgmt-url http://127.0.0.1:15672 --allow-actions --dr-mode --dr-host-pattern '^$n\$' >/tmp/agent.log 2>&1" || exit 2
+  agent_urls="$agent_urls http://$n:9419"
+done
+for n in "${nodes[@]}"; do
+  ok=0
+  for _ in $(seq 1 50); do
+    if docker exec "$runner" curl -fsS "http://$n:9419/healthz" >/dev/null 2>&1; then ok=1; break; fi
+    sleep 0.3
+  done
+  [ "$ok" = 1 ] || { echo "the agent in $n did not start" >&2; exit 2; }
+done
+docker exec -e RMQDIAG_TOKEN="$agent_token" -e RMQ_AGENT_URLS="${agent_urls# }" "$runner" bash /tests/cluster-rolling.sh /bin-dir || status=1
 echo
 echo "######## one node is stopped"
 docker stop "${nodes[2]}" >/dev/null || exit 2
