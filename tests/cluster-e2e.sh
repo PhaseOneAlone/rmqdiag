@@ -63,6 +63,18 @@ if [ "$phase" = up ]; then
   expect_eq "health exits with 0" "$RC" "0"
   expect_contains "health sums the nodes up" "$OUT" "Nodes: 3 ok, 0 failed, 0 could not be checked"
 
+  echo "== links between the nodes"
+  run_json "$bin/rmqdiag" snapshot "${agent_args[@]}"
+  echo "$OUT" >"$work/snap-links.json"
+  expect_eq "every node is measured against the two others: six links" "$(json_get "$work/snap-links.json" 'len(d["links"])')" "6"
+  check "every link has its connections and none failed" test "$(json_get "$work/snap-links.json" 'all(l["samples"] >= 3 and l.get("failed", 0) == 0 and l["max_ms"] > 0 for l in d["links"])')" = True
+  check "the round trip inside the test network is a LAN's" test "$(json_get "$work/snap-links.json" 'all(l["median_ms"] < 20 for l in d["links"])')" = True
+  check "each link goes from a node to another node of the cluster" test "$(json_get "$work/snap-links.json" 'all(l["from"] != l["to"] and l["to"].startswith("rabbit@") for l in d["links"])')" = True
+  run "$bin/rmqdiag" status "${agent_args[@]}"
+  expect_contains "status shows the links" "$OUT" "RTT MIN/MEDIAN/MAX"
+  run_json "$bin/rmqdiag" analyze "${agent_args[@]}" --format json
+  if contains "$OUT" node-link; then fail "a healthy network has no link findings"; else pass "a healthy network has no link findings"; fi
+
   echo "== a queue that depends on two nodes"
   api -X PUT -H 'content-type: application/json' -d '{"durable":true,"arguments":{"x-queue-type":"quorum","x-quorum-initial-group-size":2}}' "${urls[0]}/api/queues/%2F/rmqdiag-pair" >/dev/null
   members=""
@@ -123,6 +135,14 @@ if [ "$phase" = up ]; then
   done
   expect_eq "the queue with a replica on every node has all of them online" "$all_online" "1"
 else
+  echo "== links with a node down"
+  run_json "$bin/rmqdiag" snapshot "${agent_args[@]}"
+  echo "$OUT" >"$work/snap-links.json"
+  check "a node that is stopped is not measured: its links are not reported as lost" test "$(json_get "$work/snap-links.json" 'all(l["to"] != "'"${STOPPED_NODE:?STOPPED_NODE}"'" or l.get("failed", 0) == 0 for l in d.get("links", []))')" = True
+  check "the nodes that run still see each other" test "$(json_get "$work/snap-links.json" 'len([l for l in d.get("links", []) if l["to"] != "'"$STOPPED_NODE"'" and l.get("failed", 0) == 0])')" -ge 2
+  run_json "$bin/rmqdiag" analyze "${agent_args[@]}" --format json
+  if contains "$OUT" node-link-loss; then fail "a stopped node is not a lost link"; else pass "a stopped node is not a lost link"; fi
+
   echo "== health with a node down"
   stopped="${STOPPED_NODE:?STOPPED_NODE}"
   run_json "$bin/rmqdiag" health "${agent_args[@]}" --format json

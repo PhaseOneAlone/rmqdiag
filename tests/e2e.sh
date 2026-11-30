@@ -397,6 +397,60 @@ else
   skip "health checks (from 0.2.1)"
 fi
 
+echo "== host network, listeners and links"
+if version_ge 0.2.1 && [ "$(uname -s)" = Linux ]; then
+  run "$bin/rmqdiag" snapshot --agent "$URL_ro" -o "$work/snap-n.json"
+  expect_eq "the snapshot is taken" "$RC" "0"
+  check "the host has its TCP sockets by state" test "$(json_get "$work/snap-n.json" '"LISTEN" in d["hosts"][0]["tcp"]["states"] and "ESTABLISHED" in d["hosts"][0]["tcp"]["states"]')" = True
+  check "the host has the kernel settings of the connections" test "$(json_get "$work/snap-n.json" 'd["hosts"][0]["sysctl"]["net.core.somaxconn"] > 0 and d["hosts"][0]["sysctl"]["net.ipv4.ip_local_port_range.max"] > d["hosts"][0]["sysctl"]["net.ipv4.ip_local_port_range.min"]')" = True
+  check "the kernel counters of dropped connections are there" test "$(json_get "$work/snap-n.json" '"listen_overflows" in d["hosts"][0]["tcp"] and d["hosts"][0]["tcp"]["out_segs"] >= 0')" = True
+  check "the node reports its AMQP listener with the backlog" test "$(json_get "$work/snap-n.json" '[l["port"] for l in d["nodes"][0]["listeners"] if l["protocol"] == "amqp" and l.get("backlog", 0) > 0] == [5672]')" = True
+  check "a single node has no links to measure" test "$(json_get "$work/snap-n.json" 'len(d.get("links") or [])')" -eq 0
+  run "$bin/rmqdiag" status --agent "$URL_ro"
+  expect_contains "status shows the TCP sockets of the host" "$OUT" "TCP EST/TIME_WAIT/CLOSE_WAIT"
+  expect_contains "status has the clock column" "$OUT" "CLOCK"
+  run "$bin/rmqdiag" analyze --agent "$URL_ro" --html "$work/report-n.html"
+  check "the report has the TCP column" grep -q '<th>TCP</th>' "$work/report-n.html"
+
+  # An agent that is told not to measure links is still a good agent.
+  start_agent nolinks --link-interval 0
+  run "$bin/rmqdiag" snapshot --agent "$URL_nolinks" -o "$work/snap-nl.json"
+  expect_eq "an agent without link measurements gives a snapshot" "$RC" "0"
+
+  # What one broker on one host cannot show is checked on a saved snapshot.
+  python3 -I - "$work/snap-n.json" "$work/patched-n.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+h = d["hosts"][0]
+h["hostname"] = "patched-host"
+h["node"] = d["nodes"][0]["name"]
+h["sysctl"].update({"net.core.somaxconn": 128, "net.ipv4.tcp_keepalive_time": 7200})
+h["time_sync"] = {"synchronized": False, "max_error_ms": 16000}
+h["tcp"].update({"ephemeral_time_wait": 20000, "listen_overflows": 30, "listen_drops": 12, "out_segs": 1000000, "retrans_segs": 60000})
+h["tcp"]["states"]["CLOSE_WAIT"] = 4000
+node = d["nodes"][0]
+node["listeners"] = [{"protocol": "amqp", "port": 5672, "backlog": 128, "keepalive": True}]
+a, b, c = node["name"], "rabbit@other-1", "rabbit@other-2"
+d["links"] = [
+    {"from": a, "to": b, "address": "other-1:25672", "samples": 5, "min_ms": 18, "median_ms": 20, "max_ms": 40, "at": "2026-01-01T00:00:00Z"},
+    {"from": a, "to": c, "address": "other-2:25672", "samples": 2, "failed": 2, "error": "connection refused", "min_ms": 0, "median_ms": 0, "max_ms": 0, "at": "2026-01-01T00:00:00Z"},
+    {"from": b, "to": a, "address": "x:25672", "samples": 5, "failed": 1, "min_ms": 0.2, "median_ms": 0.3, "max_ms": 0.9, "error": "i/o timeout", "at": "2026-01-01T00:00:00Z"},
+]
+json.dump(d, open(sys.argv[2], "w"))
+PY
+  run "$bin/rmqdiag" analyze --from "$work/patched-n.json" --format json --fail-on critical
+  expect_eq "a node that cannot be reached is critical: exit code 3" "$RC" "3"
+  patched_rules="$(python3 -I -c 'import json,sys; print(" ".join(sorted({f["rule_id"] for f in json.loads(sys.argv[1])})))' "$OUT")"
+  for r in host-time-sync host-somaxconn host-listen-queue host-tcp-time-wait host-tcp-close-wait host-tcp-retransmits host-tcp-keepalive node-link-latency node-link-loss; do
+    expect_contains "the saved snapshot shows $r" " $patched_rules " " $r "
+  done
+  check "the unreachable node is a critical finding naming both ends" test "$(python3 -I -c 'import json,sys; print(any(f["rule_id"] == "node-link-loss" and f["severity"] == "critical" and "other-2" in f["subject"] for f in json.loads(sys.argv[1])))' "$OUT")" = True
+  run "$bin/rmqdiag" report --from "$work/patched-n.json" --html "$work/patched-n.html"
+  check "the report of the snapshot has the links table" grep -q 'Links between the nodes' "$work/patched-n.html"
+else
+  skip "host network, listeners and links (from 0.2.1, on Linux)"
+fi
+
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
 expect_eq "a wrong token is refused" "$RC" "1"
