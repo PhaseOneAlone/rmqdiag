@@ -451,6 +451,84 @@ else
   skip "host network, listeners and links (from 0.2.1, on Linux)"
 fi
 
+echo "== applications and the broker, the nodes among themselves"
+if version_ge 0.2.1; then
+  hostport="${amqp_addr#amqp://}"
+  for i in 0 1; do
+    python3 -I "$here/amqp_idle.py" "${hostport%%:*}" "${hostport##*:}" "$rmq_user" "$rmq_pass" "e2e-app-$i" 30 2 90 >"$work/app-$i.log" 2>&1 &
+    agent_pids+=("$!")
+  done
+  seen=0
+  for _ in $(seq 1 30); do
+    "$bin/rmqdiag" apps --agent "$URL_ro" --format json >"$work/apps.json" 2>/dev/null
+    if [ "$(json_get "$work/apps.json" 'len([a for a in (d["report"]["apps"] or []) if a["name"] == "e2e-app" and a["connections"] == 2 and a["channels"] >= 4])')" = 1 ]; then seen=1; break; fi
+    sleep 2
+  done
+  expect_eq "two instances of one application are one line, with their channels" "$seen" "1"
+  check "the application has its user, its client and the node of its connections" test "$(json_get "$work/apps.json" '[a for a in d["report"]["apps"] if a["name"] == "e2e-app"][0]["user"] == "'"$rmq_user"'" and sum([a for a in d["report"]["apps"] if a["name"] == "e2e-app"][0]["nodes"].values()) == 2')" = True
+  check "the exchanges that carried messages are listed (the default one took the publishes of the earlier checks)" test "$(json_get "$work/apps.json" 'any(e["name"] == "" and e["publish_in"] > 0 for e in d["report"]["exchanges"])')" = True
+  run "$bin/rmqdiag" apps --agent "$URL_ro"
+  expect_eq "apps exits with 0" "$RC" "0"
+  expect_contains "apps names the application" "$OUT" "e2e-app"
+  expect_contains "apps says what it can and cannot tell about publishers" "$OUT" "does not say which exchange"
+  run "$bin/rmqdiag" apps --agent "$URL_ro" --by connection --format json
+  echo "$OUT" >"$work/apps-conn.json"
+  expect_eq "grouped by connection the instances are told apart" "$(json_get "$work/apps-conn.json" 'sorted(a["name"] for a in d["report"]["apps"] if a["name"].startswith("e2e-app-"))')" "['e2e-app-0', 'e2e-app-1']"
+  run "$bin/rmqdiag" apps --agent "$URL_ro" --html "$work/apps.html"
+  check "the apps page has the applications and no cluster nodes table" bash -c "grep -q 'Queues and who reads them\|Applications' '$work/apps.html' && ! grep -q '<h2>Cluster nodes' '$work/apps.html'"
+  run "$bin/rmqdiag" apps --agent "$URL_ro" --by team
+  expect_eq "an unknown grouping is a usage error" "$RC" "2"
+  run "$bin/rmqdiag" analyze --agent "$URL_ro" --html "$work/analyze-apps.html"
+  check "the general report has the short table of applications" grep -q 'rmqdiag apps' "$work/analyze-apps.html"
+  run "$bin/rmqdiag" links --agent "$URL_ro"
+  expect_eq "links exits with 0 on a single node" "$RC" "0"
+  expect_contains "links lists the nodes" "$OUT" "$node"
+  run "$bin/rmqdiag" links --agent "$URL_ro" --format json
+  expect_eq "links --format json exits with 0" "$RC" "0"
+  kill "${agent_pids[@]: -2}" 2>/dev/null
+
+  # A consumer without a prefetch limit, a partition, a full distribution buffer: what one live node cannot show.
+  python3 -I - "$work/snap-f.json" "$work/patched-apps.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+a, b = d["nodes"][0]["name"], "rabbit@other-1"
+d["nodes"][0]["partitions"] = [b]
+d["nodes"][0]["cluster_links"] = [{"peer": b, "send_bytes": 1, "recv_bytes": 1, "send_rate": 2048, "recv_rate": 1024}]
+d["nodes"].append({"name": b, "running": True, "net_ticktime": 60, "mem_limit": 1 << 32})
+conn = {"name": "audit-conn", "vhost": "/", "user": "audit", "peer_host": "10.0.0.9", "peer_port": 1, "node": a, "state": "running",
+        "protocol": "AMQP 0-9-1", "channels": 1, "connected_at_ms": 0, "client_connection_name": "audit-reader", "heartbeat_s": 30}
+d["connections"] = (d.get("connections") or []) + [conn]
+d["channels"] = (d.get("channels") or []) + [{"name": "audit-conn (1)", "connection_name": "audit-conn", "vhost": "/", "user": "audit", "node": a, "state": "running", "messages_unacknowledged": 2000, "consumer_count": 1}]
+d["consumers"] = (d.get("consumers") or []) + [{"vhost": "/", "queue": "audit.q", "channel_name": "audit-conn (1)", "connection_name": "audit-conn", "ack_required": True, "prefetch_count": 0, "active": True}]
+d["queues"] = (d.get("queues") or []) + [{"vhost": "/", "name": "audit.q", "type": "quorum", "node": a, "state": "running", "messages_ready": 9, "messages": 9, "consumers": 1}]
+d["links"] = [{"from": a, "to": b, "address": "other-1:25672", "samples": 5, "min_ms": 0.2, "median_ms": 0.3, "max_ms": 0.5, "at": "2026-01-01T00:00:00Z"}]
+m = d.get("metrics") or [{"node": a, "scraped_at": "2026-01-01T00:00:00Z", "counters": {"x": 1}}]
+m[0]["peers"] = {b: {"state": 2, "send_pend_bytes": 70 << 20, "node_queue_bytes": 80 << 20, "port_queue_bytes": 0, "dist_queue_len": 3}}
+d["metrics"] = m
+json.dump(d, open(sys.argv[2], "w"))
+PY
+  run "$bin/rmqdiag" apps --from "$work/patched-apps.json"
+  expect_eq "apps reads a saved snapshot" "$RC" "0"
+  expect_contains "a consumer that acks without a limit is marked" "$OUT" "! audit-reader"
+  expect_contains "and it is a finding" "$OUT" "Consumers without a prefetch limit"
+  expect_contains "the queue shows who reads it" "$OUT" "audit-reader x1"
+  run "$bin/rmqdiag" links --from "$work/patched-apps.json"
+  expect_eq "links reads a saved snapshot" "$RC" "0"
+  expect_contains "the matrix shows the partition" "$OUT" "PARTITION"
+  expect_contains "the matrix shows the state of the distribution link" "$OUT" "up_pending"
+  expect_contains "the data waiting to be sent is a finding" "$OUT" "Data piles up on the way to another node"
+  expect_contains "a link that is not up is a finding" "$OUT" "The connection between two nodes is not up"
+  run "$bin/rmqdiag" analyze --from "$work/patched-apps.json" --format json
+  patched_rules="$(python3 -I -c 'import json,sys; print(" ".join(sorted({f["rule_id"] for f in json.loads(sys.argv[1])})))' "$OUT")"
+  for r in consumer-prefetch dist-buffer dist-link-state node-partition; do
+    expect_contains "analyze finds $r in the saved snapshot" " $patched_rules " " $r "
+  done
+  run "$bin/rmqdiag" links --from "$work/patched-apps.json" --html "$work/links.html"
+  check "the links page has the matrix and the partition" bash -c "grep -q 'Links between the nodes' '$work/links.html' && grep -q 'partition' '$work/links.html'"
+else
+  skip "applications and links (from 0.2.1)"
+fi
+
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
 expect_eq "a wrong token is refused" "$RC" "1"

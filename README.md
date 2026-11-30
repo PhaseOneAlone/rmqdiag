@@ -285,6 +285,8 @@ rmqdiag watch    --config rmqdiag.json --duration 30m         # record rates, ba
 | `snapshot` | cluster snapshot as JSON |
 | `watch` | record the cluster over time (rates, backlog, connections, memory) to JSON and an HTML report with charts |
 | `health` | the RabbitMQ health checks on every node: alarms, listeners, virtual hosts, certificates, is it safe to stop the node |
+| `apps` | applications and the broker: connections, publishers and consumers grouped by application, the queues and who reads them, the exchanges |
+| `links` | the nodes among themselves: round trip, traffic, partitions, distribution buffers |
 | `scenario list` / `scenario run` | degradation scenarios |
 | `report --from file.json` | HTML report from a snapshot, a scenario run record or a recording |
 
@@ -301,6 +303,26 @@ rmqdiag health --config rmqdiag.json --port 5672 --cert-days 60 --format json
 ```
 
 A check is `ok`, `FAILED` (RabbitMQ says it does not pass, with the alarms, queues or virtual hosts it names), `skipped` (this RabbitMQ has no such check: 4.0 removed mirrored queues) or `ERROR` (it could not be run: the node does not answer, wrong login). Exit code `0` — all passed, `1` — some check could not be run, `3` — some check failed. The scenarios that stop, kill or cut off a node run the same quorum checks as a precondition and refuse a node that RabbitMQ calls critical, unless `--set allow_quorum_loss=true` ([details](docs/scenarios.md#common-preconditions-and-findings)). Agents of earlier versions have no health checks and are reported as such.
+
+## Applications and the broker (`apps`)
+
+`rmqdiag apps` groups the connections of the broker into applications and shows what each of them does: connections, channels, consumers, the rates of its publishers and consumers, the prefetch of its consumers, and the nodes it connects to. Next to that come the queues with the applications that read them and the exchanges that carry messages. An application is the connections with the same user and the same connection name once the number of the instance is cut off (`billing-service-0` and `billing-service-1` are one, so are the pods of a Kubernetes deployment and Spring connection factories); connections that do not name themselves are grouped by the client library and the host. `--by user|host|connection` changes the grouping, `--top` the number of rows, `--html` writes a page, `--format json` the data; `--from` reads a saved snapshot.
+
+```bash
+rmqdiag apps --config rmqdiag.json
+rmqdiag apps --config rmqdiag.json --by user --top 50 --html apps.html
+```
+
+The management API does not tell which exchange a channel publishes to (the list of publishes of a channel stays empty), so a publisher is shown by its rates and an exchange by its own. A consumer that must acknowledge and has no prefetch limit is marked `!` and is the finding `consumer-prefetch`. The general HTML report has the busiest applications as a short table.
+
+## The nodes among themselves (`links`)
+
+`rmqdiag links` shows how every node sees every other node: the round trip time that the agents measure to the distribution port, the bytes per second that flow between the two (the cluster links of the management API), the state of the Erlang distribution link and the bytes waiting to be sent (the `rabbitmq_prometheus` plugin; the inter-node communication buffer is 128 MB by default, and when it is full the nodes log `busy distribution port`), the partitions each node reports, and what the nodes have to agree on (`net_ticktime`, the versions). The findings are `dist-buffer`, `dist-link-state` and the node-link findings.
+
+```bash
+rmqdiag links --config rmqdiag.json
+rmqdiag links --config rmqdiag.json --html links.html
+```
 
 ## Recording over time (`watch`)
 
@@ -383,7 +405,7 @@ The probe `--probe-addrs amqp://rmq-01:5672,rmq-02:5672/vhost` (user and passwor
 
 ## What the analyzer checks
 
-Node down; memory and disk alarms and approaching them; network partitions; file descriptors, sockets and Erlang processes; slow fsync; node in drain; a queue that is not running, has no consumers, has a backlog or a large unacked count; blocked publishing connections; quorum queue leader skew; federation not `running`; host disk, iowait, load and memory; incomplete data collection. With the `rabbitmq_prometheus` plugin also: messages published to an exchange with no matching queue, a large share of redeliveries, a high rate of new connections, a short or mismatched `net_ticktime`. From the hosts: sockets in `TIME_WAIT` that use up the ephemeral ports, many in `CLOSE_WAIT`, connections dropped because the accept queue was full, a low `net.core.somaxconn` or the default listener backlog on a busy node, retransmitted segments, a keepalive option with kernel timers of hours, a clock that is not synchronised; and the round trip time and the lost connections between the nodes. From the management API also: connections without a heartbeat or with one shorter than 5 seconds, connections with many channels, connections throttled by flow control; queues that keep redelivering messages, are read with `basic.get` or whose consumers are the bottleneck (consumer capacity); where the memory of a node goes, by category, once it is above half of the limit; RabbitMQ or Erlang versions that differ between the nodes; stable feature flags that are off and experimental ones that are on; deprecated features in use (RabbitMQ 3.13 detects fewer of them than 4.x does). The thresholds are heuristics: tune them to the load of the cluster.
+Node down; memory and disk alarms and approaching them; network partitions; file descriptors, sockets and Erlang processes; slow fsync; node in drain; a queue that is not running, has no consumers, has a backlog or a large unacked count; blocked publishing connections; quorum queue leader skew; federation not `running`; host disk, iowait, load and memory; incomplete data collection. With the `rabbitmq_prometheus` plugin also: messages published to an exchange with no matching queue, a large share of redeliveries, a high rate of new connections, a short or mismatched `net_ticktime`. From the hosts: sockets in `TIME_WAIT` that use up the ephemeral ports, many in `CLOSE_WAIT`, connections dropped because the accept queue was full, a low `net.core.somaxconn` or the default listener backlog on a busy node, retransmitted segments, a keepalive option with kernel timers of hours, a clock that is not synchronised; and the round trip time and the lost connections between the nodes. From the applications: consumers that acknowledge with no prefetch limit. Between the nodes: bytes piling up in the distribution buffer and a distribution link that is not up. From the management API also: connections without a heartbeat or with one shorter than 5 seconds, connections with many channels, connections throttled by flow control; queues that keep redelivering messages, are read with `basic.get` or whose consumers are the bottleneck (consumer capacity); where the memory of a node goes, by category, once it is above half of the limit; RabbitMQ or Erlang versions that differ between the nodes; stable feature flags that are off and experimental ones that are on; deprecated features in use (RabbitMQ 3.13 detects fewer of them than 4.x does). The thresholds are heuristics: tune them to the load of the cluster.
 
 ## Verifying a release
 

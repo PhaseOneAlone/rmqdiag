@@ -47,7 +47,7 @@ agent_args=()
 for url in "${urls[@]}"; do
   port="$(free_port)"
   RMQDIAG_MGMT_USER="$rmq_user" RMQDIAG_MGMT_PASSWORD="$rmq_pass" \
-    "$bin/rmqdiag-agent" --listen "127.0.0.1:$port" --mgmt-url "$url" --prometheus-url '' --allow-actions --dr-mode --dr-host-pattern "$hostname_re" \
+    "$bin/rmqdiag-agent" --listen "127.0.0.1:$port" --mgmt-url "$url" --prometheus-url "${url%:15672}:15692" --allow-actions --dr-mode --dr-host-pattern "$hostname_re" \
     >"$work/agent-$port.log" 2>&1 &
   agent_pids+=("$!")
   agent_args+=(--agent "http://127.0.0.1:$port")
@@ -74,6 +74,51 @@ if [ "$phase" = up ]; then
   expect_contains "status shows the links" "$OUT" "RTT MIN/MEDIAN/MAX"
   run_json "$bin/rmqdiag" analyze "${agent_args[@]}" --format json
   if contains "$OUT" node-link; then fail "a healthy network has no link findings"; else pass "a healthy network has no link findings"; fi
+
+  echo "== the nodes among themselves"
+  # A quorum queue replicates to the other nodes: publishing to it puts traffic on the links between them,
+  # and the rates of the management API have something to show.
+  api -X PUT -H 'content-type: application/json' -d '{"durable":true,"arguments":{"x-queue-type":"quorum"}}' "${urls[0]}/api/queues/%2F/rmqdiag-traffic" >/dev/null
+  (
+    for _ in $(seq 1 200); do
+      curl -s -o /dev/null -u "$rmq_user:$rmq_pass" -X POST -H 'content-type: application/json' \
+        -d '{"properties":{},"routing_key":"rmqdiag-traffic","payload":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","payload_encoding":"string"}' \
+        "${urls[0]}/api/exchanges/%2F/amq.default/publish"
+      sleep 0.05
+    done
+  ) &
+  agent_pids+=("$!")
+  sleep 8
+  run_json "$bin/rmqdiag" links "${agent_args[@]}" --format json
+  echo "$OUT" >"$work/links.json"
+  expect_eq "links has a row for every ordered pair of nodes" "$(json_get "$work/links.json" 'len(d["report"]["links"])')" "6"
+  check "every pair has its round trip measured" test "$(json_get "$work/links.json" 'all(l.get("rtt") and l["rtt"]["samples"] >= 3 and l["rtt"].get("failed", 0) == 0 for l in d["report"]["links"])')" = True
+  check "every pair has exchanged bytes over its cluster link" test "$(json_get "$work/links.json" 'all(l["send_bytes"] > 0 and l["recv_bytes"] > 0 for l in d["report"]["links"])')" = True
+  check "the Erlang VM of every node reports its links as up" test "$(json_get "$work/links.json" 'all(l.get("dist") and l["dist"]["state"] == 3 for l in d["report"]["links"])')" = True
+  check "no node reports a partition" test "$(json_get "$work/links.json" 'all(not l.get("partition") for l in d["report"]["links"])')" = True
+  check "the nodes agree on net_ticktime" test "$(json_get "$work/links.json" 'len({n["net_ticktime"] for n in d["report"]["nodes"]}) == 1')" = True
+  expect_eq "a healthy cluster has no finding about its links" "$(json_get "$work/links.json" 'len(d["findings"])')" "0"
+  run "$bin/rmqdiag" links "${agent_args[@]}" --html "$work/links.html"
+  check "the page of the links is written" grep -q 'Links between the nodes' "$work/links.html"
+
+  echo "== applications on different nodes"
+  i=0
+  for url in "${urls[@]:0:2}"; do
+    hostport="${url#http://}"
+    python3 -I "$here/amqp_idle.py" "${hostport%%:*}" 5672 "$rmq_user" "$rmq_pass" "e2e-svc-$i" 30 2 60 >"$work/svc-$i.log" 2>&1 &
+    agent_pids+=("$!")
+    i=$((i + 1))
+  done
+  seen=0
+  for _ in $(seq 1 30); do
+    run_json "$bin/rmqdiag" apps "${agent_args[@]}" --format json
+    echo "$OUT" >"$work/apps.json"
+    if [ "$(json_get "$work/apps.json" 'len([a for a in (d["report"]["apps"] or []) if a["name"] == "e2e-svc" and a["connections"] == 2 and len(a["nodes"]) == 2])')" = 1 ]; then seen=1; break; fi
+    sleep 2
+  done
+  expect_eq "one application whose two instances connect to two different nodes" "$seen" "1"
+  run "$bin/rmqdiag" apps "${agent_args[@]}"
+  expect_contains "the text shows the connections per node" "$OUT" "rmqcl-"
 
   echo "== a queue that depends on two nodes"
   api -X PUT -H 'content-type: application/json' -d '{"durable":true,"arguments":{"x-queue-type":"quorum","x-quorum-initial-group-size":2}}' "${urls[0]}/api/queues/%2F/rmqdiag-pair" >/dev/null
@@ -135,6 +180,11 @@ if [ "$phase" = up ]; then
   done
   expect_eq "the queue with a replica on every node has all of them online" "$all_online" "1"
 else
+  echo "== the nodes among themselves with a node down"
+  run "$bin/rmqdiag" links "${agent_args[@]}"
+  expect_contains "the stopped node is shown as not running" "$OUT" "NOT RUNNING"
+  expect_eq "links does not fail because a node is down" "$RC" "0"
+
   echo "== links with a node down"
   run_json "$bin/rmqdiag" snapshot "${agent_args[@]}"
   echo "$OUT" >"$work/snap-links.json"
