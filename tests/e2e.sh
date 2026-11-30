@@ -529,6 +529,49 @@ else
   skip "applications and links (from 0.2.1)"
 fi
 
+echo "== the route of a message"
+if version_ge 0.3.0; then
+  # What the tool predicts is compared with where published messages really end up (route_check.py).
+  if python3 -I "$here/route_check.py" "$mgmt_url" "$rmq_user" "$rmq_pass" "$bin/rmqdiag" "$URL_ro"; then
+    pass "the predicted routes are the real ones (shovel, dead-lettering, alternate exchange, headers, hash, default exchange)"
+  else
+    fail "the predicted routes are the real ones"
+  fi
+
+  run "$bin/rmqdiag" trace route --agent "$URL_ro" --exchange orders --key order.created
+  expect_eq "trace route exits with 0" "$RC" "0"
+  expect_contains "the text names where the message enters" "$OUT" 'enters at exchange orders, routing key "order.created"'
+  expect_contains "the tree shows the binding that matched" "$OUT" "[binding order.created] queue orders.new"
+  expect_contains "the tree follows an exchange-to-exchange binding" "$OUT" "[binding #] exchange audit"
+  expect_contains "the text says which queues the message reaches" "$OUT" "The message reaches"
+  run "$bin/rmqdiag" trace route --agent "$URL_ro" --exchange routing --key nothing --fail-on warning
+  expect_eq "an unroutable message is a warning: exit code 3" "$RC" "3"
+  expect_contains "the finding says that the message is dropped" "$OUT" "A message is dropped"
+  run "$bin/rmqdiag" trace route --agent "$URL_ro" --exchange events
+  expect_contains "headers that were not given leave the step unknown" "$OUT" "queue events.q ?"
+  run "$bin/rmqdiag" trace route --agent "$URL_ro" --exchange events --header kind=invoice --header region=eu
+  if contains "$OUT" "events.q ?"; then fail "with the headers given the step is decided"; else pass "with the headers given the step is decided"; fi
+
+  run "$bin/rmqdiag" trace route --agent "$URL_ro" --exchange orders --key order.ttl --save "$work/topology.json"
+  expect_eq "--save exits with 0" "$RC" "0"
+  expect_contains "--save says where the topology went" "$OUT" "Topology: $work/topology.json"
+  check "the topology is written" test -s "$work/topology.json"
+  live="$("$bin/rmqdiag" trace route --agent "$URL_ro" --exchange orders --key order.ttl 2>/dev/null)"
+  offline="$("$bin/rmqdiag" trace route --from "$work/topology.json" --exchange orders --key order.ttl 2>/dev/null)"
+  expect_eq "a saved topology gives the same route without a cluster" "$offline" "$live"
+  run "$bin/rmqdiag" trace route --agent "$URL_ro" --exchange no-such-exchange
+  expect_eq "an unknown exchange is an error" "$RC" "1"
+  expect_contains "the message names the exchanges that exist" "$OUT" "orders"
+  run "$bin/rmqdiag" trace route --agent "$URL_ro"
+  expect_eq "no starting point is a usage error" "$RC" "2"
+  run "$bin/rmqdiag" trace route --agent "$URL_ro" --exchange orders --queue orders.new
+  expect_eq "an exchange and a queue together are a usage error" "$RC" "2"
+  check "the agent serves the topology only to a request with the token" bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' '$URL_ro/v1/snapshot?scope=topology')\" = 401 ]"
+  check "the topology has no password of a shovel or an upstream" bash -c "! curl -fsS -H 'Authorization: Bearer $token' '$URL_ro/v1/snapshot?scope=topology' | grep -q '$rmq_pass'"
+else
+  skip "the route of a message (from 0.3.0)"
+fi
+
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
 expect_eq "a wrong token is refused" "$RC" "1"

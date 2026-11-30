@@ -37,6 +37,18 @@ user="rmqdiag-ci"
 pass="$(python3 -I -c 'import secrets; print(secrets.token_hex(12))')"
 docker network create "$net" >/dev/null || exit 2
 docker run -d --name "$broker" --network "$net" -e RABBITMQ_DEFAULT_USER="$user" -e RABBITMQ_DEFAULT_PASS="$pass" "$image" >/dev/null || exit 2
+# The route of a message follows shovels, federation and a hash exchange: their plugins are enabled once the node runs.
+# The image now and then stops at the first start because it cannot read the Erlang cookie: starting it again works.
+plugins_on=0
+for _ in $(seq 1 60); do
+  if docker exec "$broker" rabbitmq-diagnostics -q check_running >/dev/null 2>&1; then
+    docker exec "$broker" rabbitmq-plugins enable rabbitmq_shovel rabbitmq_shovel_management rabbitmq_federation \
+      rabbitmq_federation_management rabbitmq_consistent_hash_exchange >/dev/null 2>&1 && { plugins_on=1; break; }
+  fi
+  [ "$(docker inspect -f '{{.State.Running}}' "$broker")" = true ] || docker start "$broker" >/dev/null
+  sleep 3
+done
+[ "$plugins_on" = 1 ] || { echo "could not enable the plugins of the broker" >&2; exit 2; }
 
 docker run --rm --network "$net" \
   -v "$here:/tests:ro" -v "$bins:/bin-dir:ro" \

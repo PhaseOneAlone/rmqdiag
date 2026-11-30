@@ -287,6 +287,7 @@ rmqdiag watch    --config rmqdiag.json --duration 30m         # record rates, ba
 | `health` | the RabbitMQ health checks on every node: alarms, listeners, virtual hosts, certificates, is it safe to stop the node |
 | `apps` | applications and the broker: connections, publishers and consumers grouped by application, the queues and who reads them, the exchanges |
 | `links` | the nodes among themselves: round trip, traffic, partitions, distribution buffers |
+| `trace route` | where a message goes: exchanges, bindings, dead-lettering, shovels, federation, from the configuration |
 | `scenario list` / `scenario run` | degradation scenarios |
 | `report --from file.json` | HTML report from a snapshot, a scenario run record or a recording |
 
@@ -314,6 +315,20 @@ rmqdiag apps --config rmqdiag.json --by user --top 50 --html apps.html
 ```
 
 The management API does not tell which exchange a channel publishes to (the list of publishes of a channel stays empty), so a publisher is shown by its rates and an exchange by its own. A consumer that must acknowledge and has no prefetch limit is marked `!` and is the finding `consumer-prefetch`. The general HTML report has the busiest applications as a short table.
+
+## The route of a message (`trace route`)
+
+`rmqdiag trace route` shows where a message goes. It follows it from the place where it enters, an exchange (`--exchange NAME`, the default exchange is `--exchange ''`) with a routing key (`--key`) and, for a headers exchange, the headers of the message (`--header name=value`, repeatable), or a queue it is already in (`--queue NAME`), through the bindings of the exchanges (direct, fanout, topic and headers; an exchange bound to an exchange; the alternate exchange), the dead-lettering of the queues (the dead-letter exchange and routing key from the arguments and the policies, for the reasons `expired`, `maxlen`, `delivery_limit` and `rejected`), and the shovels that read an exchange or a queue. The federation links that feed an exchange or a queue are shown next to it. The result is a tree, with the queues where the message ends listed at the bottom.
+
+```bash
+rmqdiag trace route --config rmqdiag.json --exchange orders --key order.created
+rmqdiag trace route --config rmqdiag.json --exchange events --header kind=invoice --header region=eu
+rmqdiag trace route --config rmqdiag.json --queue orders.new
+rmqdiag trace route --config rmqdiag.json --exchange orders --key order.created --save topology.json
+rmqdiag trace route --from topology.json --exchange orders --key order.created --format json
+```
+
+The route is read from the configuration, nothing is observed: every step is `inferred`. A step the configuration does not decide is marked `?` (`unknown`): the bindings of a headers exchange when no `--header` was given, the queues of a hash exchange (the message goes to one of them), a shovel that delivers to another broker (the tree ends there). The findings name the places where a message is lost: no binding takes it (`route-unroutable`), a queue dead-letters to an exchange that does not exist (`route-dead-letter-exchange-missing`), a queue has a TTL or a length limit and no dead-letter exchange (`route-no-dead-letter`), a shovel or a federation link on the route is not running, a queue is down, the exchanges lead back to each other (`route-loop`), the route ends in a queue nobody reads. `--save` keeps the topology that was read, so that other messages can be followed later without a cluster (`--from`); `--fail-on` gives an exit code for scripts. More in [docs/trace.md](docs/trace.md).
 
 ## The nodes among themselves (`links`)
 
