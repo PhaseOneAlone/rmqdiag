@@ -636,6 +636,38 @@ else
   skip "real messages through the firehose and the past of messages (from 0.3.0)"
 fi
 
+echo "== federation and shovels"
+if version_ge 0.3.0; then
+  # route_check.py left a running link (fed.events from the vhost fedup) and the shovel ship.
+  run "$bin/rmqdiag" federation --agent "$URL_ro"
+  expect_eq "federation on a healthy setup exits with 0" "$RC" "0"
+  expect_contains "the running link is listed" "$OUT" "fed.events"
+  expect_contains "the shovel is listed with its source" "$OUT" "queue orders.new"
+  expect_contains "the queue a downstream drains is listed" "$OUT" "UPSTREAM QUEUES"
+  fed_put() { curl -fsS -u "$rmq_user:$rmq_pass" -X PUT -H 'content-type: application/json' -d "$2" "$mgmt_url$1" >/dev/null; }
+  fed_put /api/parameters/federation-upstream/%2F/broken '{"value":{"uri":"amqp://nobody:wrong@localhost/fedup"}}'
+  fed_put /api/exchanges/%2F/fed.broken '{"type":"fanout","durable":true}'
+  fed_put /api/policies/%2F/fedb '{"pattern":"^fed\\.broken$","apply-to":"exchanges","priority":5,"definition":{"federation-upstream":"broken"}}'
+  fed_put /api/exchanges/%2F/fed.typo '{"type":"fanout","durable":true}'
+  fed_put /api/policies/%2F/fedt '{"pattern":"^fed\\.typo$","apply-to":"exchanges","priority":5,"definition":{"federation-upstream":"no-such-upstream"}}'
+  for _ in $(seq 1 20); do
+    api /api/federation-links | grep -q '"fed.broken"' && break
+    sleep 1
+  done
+  run "$bin/rmqdiag" federation --agent "$URL_ro" --fail-on warning
+  expect_eq "a broken link fails --fail-on warning" "$RC" "3"
+  expect_contains "the link that is down is a finding" "$OUT" "A federation link is not running — fed.broken ← broken"
+  expect_contains "the error of the link is shown" "$OUT" "ACCESS_REFUSED"
+  expect_contains "a policy without a link is a finding" "$OUT" "A federation policy applies but there is no link — fed.typo"
+  if contains "$OUT" "wrong"; then fail "the password of the upstream URI does not appear"; else pass "the password of the upstream URI does not appear"; fi
+  run_json_out="$("$bin/rmqdiag" federation --agent "$URL_ro" --format json 2>/dev/null)"
+  check "the JSON lists the link without a link as unlinked" test "$(echo "$run_json_out" | python3 -I -c 'import json,sys; print([u["name"] for u in json.load(sys.stdin)["unlinked"]])')" = "['fed.typo']"
+  curl -fsS -u "$rmq_user:$rmq_pass" -X DELETE "$mgmt_url/api/policies/%2F/fedb" >/dev/null
+  curl -fsS -u "$rmq_user:$rmq_pass" -X DELETE "$mgmt_url/api/policies/%2F/fedt" >/dev/null
+else
+  skip "federation and shovels (from 0.3.0)"
+fi
+
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
 expect_eq "a wrong token is refused" "$RC" "1"

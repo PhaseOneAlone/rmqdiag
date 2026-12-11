@@ -133,6 +133,31 @@ Up to `--count` messages (10 by default, at most 100) are read with `basic.get` 
 
 `trace live` reads the same headers from the copies of the firehose: a message delivered from a dead-letter queue shows where it died, which is the hop the firehose itself does not copy, and the queue it died in is no longer listed as holding it.
 
+## Federation and shovels: `federation`
+
+`rmqdiag federation` shows how the cluster exchanges messages with other clusters, from the same topology as `trace route`:
+
+```bash
+rmqdiag federation --config rmqdiag.json
+rmqdiag federation --config rmqdiag.json --format json --fail-on warning
+```
+
+- **Federation links**: the exchanges and queues of this cluster that take messages from upstreams, with the upstream, its exchange or queue, host and vhost (RabbitMQ shows the URI without the password), the state of the link, its error, and the messages in flight on its channel.
+- **Federated by a policy, but without a link**: an exchange or a queue that a policy with `federation-upstream` or `federation-upstream-set` applies to, and for which the plugin runs no link. That is what a misspelled upstream name looks like: no error anywhere, just nothing arriving.
+- **Upstream queues**: when this cluster is the upstream of others, a federated exchange downstream keeps a queue here (`federation: EXCHANGE -> NODE:VHOST:EXCHANGE`, argument `x-internal-purpose: federation`). Its ready messages are the backlog of that downstream, and a queue without a consumer means that the link on the downstream side is down. This backlog cannot be seen from the downstream.
+- **Shovels**: state, blocked status, source and destination (hosts only), messages forwarded and pending, and the ready messages of a source queue of this cluster.
+
+| Finding | Severity | When |
+|---|---|---|
+| A federation link is not running (`federation-link-down`) | warning | the state of the link is not `running`; the error of RabbitMQ is quoted (`ACCESS_REFUSED`: the credentials of the upstream URI) |
+| A federation policy applies but there is no link (`federation-no-link`) | warning | the policy names an upstream or set that does not exist, or the plugin is off |
+| A downstream cluster does not take its messages / is behind (`federation-backlog`) | warning | an upstream queue with messages and no consumer, or with 1000 messages or more |
+| A shovel is not running (`shovel-not-running`) | warning | its state is not `running` (RabbitMQ lists a failing shovel as `starting` or `terminated` with a reason, and without its source and destination) |
+| A shovel is held back by its destination (`shovel-blocked`) | warning | blocked status `blocked` or `flow` |
+| A shovel is behind (`shovel-backlog`) | warning | its source queue of this cluster holds 1000 messages or more |
+
+Checked on a live RabbitMQ 4.2 and 3.13 with a running and a refused upstream, a policy that names an upstream that does not exist, a federated queue, the upstream queue of a federated exchange and a shovel that cannot connect.
+
 ## Not covered
 
 The route is the one the configuration allows, not the one a message took: the consumers of a queue and what they do with the message (a consumer that publishes elsewhere) are not part of it. Which queue a hash exchange chooses depends on the message. Another broker is a place where the route ends. Following real messages is `trace live` below.
