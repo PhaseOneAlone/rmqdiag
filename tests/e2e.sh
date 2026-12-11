@@ -552,6 +552,15 @@ if version_ge 0.3.0; then
   run "$bin/rmqdiag" trace route --agent "$URL_ro" --exchange events --header kind=invoice --header region=eu
   if contains "$OUT" "events.q ?"; then fail "with the headers given the step is decided"; else pass "with the headers given the step is decided"; fi
 
+  run "$bin/rmqdiag" trace route --agent "$URL_ro" --exchange orders --key order.ttl --html "$work/route.html"
+  expect_eq "trace route --html exits with 0" "$RC" "0"
+  expect_contains "--html names the page" "$OUT" "HTML report: $work/route.html"
+  check "the route page is one file without scripts" bash -c "grep -q '<title>Route of a message</title>' '$work/route.html' && ! grep -qi '<script' '$work/route.html'"
+  check "the route page draws the dead-letter hop as a tree" bash -c "grep -q '<ul class=\"tree\">' '$work/route.html' && grep -q 'dead letter: expired' '$work/route.html' && grep -q 'orders.dead' '$work/route.html'"
+  "$bin/rmqdiag" trace route --agent "$URL_ro" --exchange orders --key order.ttl --format json >"$work/route.json" 2>/dev/null
+  run "$bin/rmqdiag" report --from "$work/route.json" --html "$work/route-again.html"
+  expect_eq "report --from takes the JSON of trace route" "$RC" "0"
+  check "and draws the same tree" grep -q 'dead letter: expired' "$work/route-again.html"
   run "$bin/rmqdiag" trace route --agent "$URL_ro" --exchange orders --key order.ttl --save "$work/topology.json"
   expect_eq "--save exits with 0" "$RC" "0"
   expect_contains "--save says where the topology went" "$OUT" "Topology: $work/topology.json"
@@ -587,7 +596,7 @@ if version_ge 0.3.0; then
   api_put() { curl -fsS -u "$rmq_user:$rmq_pass" -X PUT -H 'content-type: application/json' -d "$2" "$mgmt_url$1"; }
   api_post() { curl -fsS -u "$rmq_user:$rmq_pass" -X POST -H 'content-type: application/json' -d "$2" "$mgmt_url$1"; }
   api_put /api/vhosts/%2F '{"tracing":true}'
-  "$bin/rmqdiag" trace live --agent "$URL_ro" --probe-addrs "$amqp_addr" --duration 8s --execute >"$work/live.txt" 2>&1 &
+  "$bin/rmqdiag" trace live --agent "$URL_ro" --probe-addrs "$amqp_addr" --duration 8s --execute --html "$work/live.html" >"$work/live.txt" 2>&1 &
   live_pid=$!
   sleep 3
   api_post /api/exchanges/%2F/orders/publish '{"properties":{"message_id":"e2e-1"},"routing_key":"order.created","payload":"one","payload_encoding":"string"}' >/dev/null
@@ -610,6 +619,8 @@ if version_ge 0.3.0; then
   expect_contains "and is a finding" "$OUT" "Messages were dropped: no queue took them"
   if contains "$OUT" "routes the first publish to"; then fail "the configuration and the broker agree"; else pass "the configuration and the broker agree"; fi
   expect_contains "the history in the headers shows the dead-letter hop the firehose does not copy" "$OUT" "dead-lettered from queue orders.ttl (expired)"
+  check "the live page shows the messages, the drop and the dead-letter hop" bash -c "grep -q 'e2e-1' '$work/live.html' && grep -q 'dropped, no queue took it' '$work/live.html' && grep -q 'dead-lettered from queue orders.ttl (expired)' '$work/live.html'"
+  check "the live page has no scripts" bash -c "! grep -qi '<script' '$work/live.html'"
   check "the firehose is still on: it was not ours" test "$(api /api/vhosts/%2F | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["tracing"])')" = True
   api_put /api/vhosts/%2F '{"tracing":false}'
 
@@ -619,8 +630,9 @@ if version_ge 0.3.0; then
   run "$bin/rmqdiag" trace message --agent "$URL_ro" --probe-addrs "$amqp_addr" --queue orders.dead
   expect_eq "trace message without --execute exits with 0" "$RC" "0"
   expect_contains "and reads nothing" "$OUT" "nothing was read"
-  run "$bin/rmqdiag" trace message --agent "$URL_ro" --probe-addrs "$amqp_addr" --queue orders.dead --execute
+  run "$bin/rmqdiag" trace message --agent "$URL_ro" --probe-addrs "$amqp_addr" --queue orders.dead --execute --html "$work/message.html"
   expect_eq "trace message --execute exits with 0" "$RC" "0"
+  check "the page of the queue head shows the message and its death" bash -c "grep -q 'e2e-4' '$work/message.html' && grep -q 'dead-lettered from queue orders.ttl (expired)' '$work/message.html'"
   expect_contains "the message is found at the head of the queue" "$OUT" "message e2e-4"
   expect_contains "its x-death says where it expired" "$OUT" "dead-lettered from queue orders.ttl (expired), it had come through exchange orders with key order.ttl"
   expect_contains "the queue is said to hold dead letters" "$OUT" "Messages in the queue were dead-lettered"
@@ -652,9 +664,13 @@ if version_ge 0.3.0; then
   expect_contains "and that is a finding" "$OUT" "The broker returned the probe: no queue takes it"
   # With the firehose, switched through the management API as above.
   curl -fsS -u "$rmq_user:$rmq_pass" -X PUT -H 'content-type: application/json' -d '{"tracing":true}' "$mgmt_url/api/vhosts/%2F" >/dev/null
-  run "$bin/rmqdiag" trace probe --agent "$URL_ro" --probe-addrs "$amqp_addr" --exchange orders --key order.created --expire 30s --wait 4s --execute --format json
+  run "$bin/rmqdiag" trace probe --agent "$URL_ro" --probe-addrs "$amqp_addr" --exchange orders --key order.created --expire 30s --wait 4s --execute --format json --html "$work/probe.html"
   expect_eq "a probe with the firehose exits with 0" "$RC" "0"
-  echo "$OUT" >"$work/probe.json"
+  # stderr names the page; the JSON is the rest.
+  echo "$OUT" | grep -v '^HTML report: ' >"$work/probe.json"
+  check "the probe page shows the confirm and the shovel" bash -c "grep -q '<span class=\"chip ok\">confirmed</span>' '$work/probe.html' && grep -q 'shovel ship' '$work/probe.html'"
+  run "$bin/rmqdiag" report --from "$work/probe.json" --html "$work/probe-again.html"
+  check "report --from takes the JSON of trace probe" grep -q '<title>Probe messages</title>' "$work/probe-again.html"
   check "the probe was confirmed" test "$(json_get "$work/probe.json" 'd["sends"][0]["confirmed"]')" = True
   check "the firehose saw the queues the broker chose for the probe" test "$(json_get "$work/probe.json" 'sorted(d["messages"][0]["events"][0]["routed_queues"])')" = "['audit.q', 'orders.all', 'orders.new']"
   check "the shovel that moved the probe on is named" test "$(json_get "$work/probe.json" 'any(e.get("by") == "shovel ship" for e in d["messages"][0]["events"])')" = True
@@ -682,7 +698,9 @@ if version_ge 0.3.0; then
     api /api/federation-links | grep -q '"fed.broken"' && break
     sleep 1
   done
-  run "$bin/rmqdiag" federation --agent "$URL_ro" --fail-on warning
+  run "$bin/rmqdiag" federation --agent "$URL_ro" --fail-on warning --html "$work/federation.html"
+  check "the federation page shows the broken link, the policy without a link and the shovel" bash -c "grep -q 'ACCESS_REFUSED' '$work/federation.html' && grep -q 'fed.typo' '$work/federation.html' && grep -q 'queue orders.new' '$work/federation.html'"
+  check "the federation page has no password of the upstream" bash -c "! grep -q 'wrong' '$work/federation.html'"
   expect_eq "a broken link fails --fail-on warning" "$RC" "3"
   expect_contains "the link that is down is a finding" "$OUT" "A federation link is not running — fed.broken ← broken"
   expect_contains "the error of the link is shown" "$OUT" "ACCESS_REFUSED"

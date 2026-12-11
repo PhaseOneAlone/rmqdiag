@@ -293,7 +293,7 @@ rmqdiag watch    --config rmqdiag.json --duration 30m         # record rates, ba
 | `trace probe` | publish marked probe messages and follow them: confirm time, returns, queues, consumers |
 | `federation` | federation links, policies without a link, the backlog of downstream clusters, shovels |
 | `scenario list` / `scenario run` | degradation scenarios |
-| `report --from file.json` | HTML report from a snapshot, a scenario run record or a recording |
+| `report --from file.json` | HTML report from a snapshot, a scenario run record, a recording or the JSON of a trace command |
 
 Exit codes: `0` — done, `1` — error, `2` — invalid arguments, `3` — findings at or above `--fail-on`. The management API statistics refresh about every 5 seconds, so a snapshot interval below `5s` brings no new data.
 
@@ -345,6 +345,8 @@ rmqdiag trace live --config rmqdiag.json --probe-addrs rmq-01:5672 --duration 30
 `rmqdiag trace probe` publishes probe messages (publisher confirms and `mandatory`) and follows them with the firehose: how long the broker took to confirm, whether it returned the probe because no queue takes it, which queues it went to, which consumer got it and how fast. A probe is a real message, marked (`x-rmqdiag-probe`, message id `rmqdiag-probe-...`) and expiring after 5 minutes; the plan lists who will get it before anything is sent. More in [docs/trace.md](docs/trace.md#probe-messages-trace-probe).
 
 `rmqdiag federation` shows how the cluster exchanges messages with others: the federation links with their state and error, the exchanges and queues a federation policy applies to but that have no link (a misspelled upstream), the queues that downstream clusters drain here (their backlog), and the shovels with their state and the backlog of their source queue. More in [docs/trace.md](docs/trace.md#federation-and-shovels-federation).
+
+All of them write a self-contained HTML page with `--html FILE`: the route as a tree, the copies of each message in time order, the probes with their confirms.
 
 ## The nodes among themselves (`links`)
 

@@ -195,6 +195,10 @@ rmqdiag federation --config rmqdiag.json --format json --fail-on warning
 
 Checked on a live RabbitMQ 4.2 and 3.13 with a running and a refused upstream, a policy that names an upstream that does not exist, a federated queue, the upstream queue of a federated exchange and a shovel that cannot connect.
 
+## HTML pages
+
+`trace route`, `trace live`, `trace message`, `trace probe` and `federation` also write their result as a self-contained HTML page with `--html FILE` (no scripts and no external resources, so it can be attached to a ticket): the route as a tree, the copies of each message in time order, the head of a queue, the probes with their confirms. `rmqdiag report --from` makes the same page from their `--format json` output. The commands that need `--execute` write the page only when they run with it.
+
 ## Not covered
 
-The route is the one the configuration allows, not the one a message took: the consumers of a queue and what they do with the message (a consumer that publishes elsewhere) are not part of it. Which queue a hash exchange chooses depends on the message. Another broker is a place where the route ends. Following real messages is `trace live` below.
+The route is the one the configuration allows, not the one a message took: the consumers of a queue and what they do with the message (a consumer that publishes elsewhere) are not part of it. Which queue a hash exchange chooses depends on the message. Another broker is a place where the route ends. Following real messages is `trace live`.
