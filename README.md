@@ -290,6 +290,7 @@ rmqdiag watch    --config rmqdiag.json --duration 30m         # record rates, ba
 | `trace route` | where a message goes: exchanges, bindings, dead-lettering, shovels, federation, from the configuration |
 | `trace live` | real messages through the firehose: published where, routed to which queues, delivered to whom |
 | `trace message` | the head of a queue and the past of its messages: dead-lettering (`x-death`), shovels |
+| `trace probe` | publish marked probe messages and follow them: confirm time, returns, queues, consumers |
 | `federation` | federation links, policies without a link, the backlog of downstream clusters, shovels |
 | `scenario list` / `scenario run` | degradation scenarios |
 | `report --from file.json` | HTML report from a snapshot, a scenario run record or a recording |
@@ -340,6 +341,8 @@ rmqdiag trace live --config rmqdiag.json --probe-addrs rmq-01:5672 --duration 30
 ```
 
 `rmqdiag trace message` reads the head of a queue (`basic.get`, put back in order) and shows what the messages carry about their past: where they were dead-lettered and why (`x-death`), which shovels moved them (`x-shovelled`). Quorum queues are refused: every read counts toward their delivery limit. More in [docs/trace.md](docs/trace.md#the-past-of-a-message-trace-message).
+
+`rmqdiag trace probe` publishes probe messages (publisher confirms and `mandatory`) and follows them with the firehose: how long the broker took to confirm, whether it returned the probe because no queue takes it, which queues it went to, which consumer got it and how fast. A probe is a real message, marked (`x-rmqdiag-probe`, message id `rmqdiag-probe-...`) and expiring after 5 minutes; the plan lists who will get it before anything is sent. More in [docs/trace.md](docs/trace.md#probe-messages-trace-probe).
 
 `rmqdiag federation` shows how the cluster exchanges messages with others: the federation links with their state and error, the exchanges and queues a federation policy applies to but that have no link (a misspelled upstream), the queues that downstream clusters drain here (their backlog), and the shovels with their state and the backlog of their source queue. More in [docs/trace.md](docs/trace.md#federation-and-shovels-federation).
 

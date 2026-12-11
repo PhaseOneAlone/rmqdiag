@@ -66,6 +66,14 @@ expect_eq "the message is published on the node it was sent to" "$(msg "['events
 expect_eq "it went to its queue" "$(msg "['events'][0]['routed_queues']")" "['trace.q']"
 expect_eq "it is delivered on the node it was taken from" "$(json_get "$work/live.json" '[e["node"] for m in d["messages"] if m["key"] == "cluster-1" for e in m["events"] if e["kind"] == "deliver"][0]')" "$taker"
 expect_eq "nothing is left waiting" "$(msg "['waiting']")" "[]"
+echo "== a probe followed through every node"
+"$bin/rmqdiag" trace probe "${agent_args[@]}" --probe-addrs "$probe_host:5672" --exchange trace.x --key t.probe --expire 30s --wait 4s --execute --format json >"$work/probe.json" 2>"$work/probe.err"
+expect_eq "trace probe exits with 0" "$?" "0"
+expect_eq "the agents turned the firehose on and off again" "$(grep -c 'is on, on 3 node\|is off again' "$work/probe.err")" "2"
+check "the firehose is off after the probe" test "$(tracing)" = False
+expect_eq "the broker confirmed the probe" "$(json_get "$work/probe.json" 'd["sends"][0]["confirmed"]')" "True"
+expect_eq "the probe went to its queue" "$(json_get "$work/probe.json" 'd["messages"][0]["events"][0]["routed_queues"]')" "['trace.q']"
+
 run_out="$("$bin/rmqdiag" dr status "${agent_args[@]}" 2>&1)"
 if contains "$run_out" "trace-on"; then fail "no agent keeps the firehose on record"; else pass "no agent keeps the firehose on record"; fi
 

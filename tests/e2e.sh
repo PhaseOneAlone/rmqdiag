@@ -636,6 +636,34 @@ else
   skip "real messages through the firehose and the past of messages (from 0.3.0)"
 fi
 
+echo "== probe messages"
+if version_ge 0.3.0; then
+  run "$bin/rmqdiag" trace probe --agent "$URL_act" --probe-addrs "$amqp_addr" --exchange orders --key order.created
+  expect_eq "trace probe without --execute exits with 0" "$RC" "0"
+  expect_contains "the plan says who gets the probe" "$OUT" "The configuration routes the probe to"
+  expect_contains "the plan names the shovel that moves it on" "$OUT" "orders.new: shovel ship moves it on"
+  expect_contains "and nothing is published" "$OUT" "nothing was published"
+  run "$bin/rmqdiag" trace probe --agent "$URL_ro" --probe-addrs "$amqp_addr" --exchange orders --key order.created --count 2 --expire 30s --no-firehose --execute
+  expect_eq "probes without the firehose exit with 0" "$RC" "0"
+  expect_eq "the broker confirms both probes" "$(grep -c 'confirmed by the broker in' <<<"$OUT")" "2"
+  run "$bin/rmqdiag" trace probe --agent "$URL_ro" --probe-addrs "$amqp_addr" --exchange routing --key nowhere --no-firehose --execute --fail-on warning
+  expect_eq "a probe no queue takes fails --fail-on warning" "$RC" "3"
+  expect_contains "the broker returned it" "$OUT" "RETURNED: 312 NO_ROUTE"
+  expect_contains "and that is a finding" "$OUT" "The broker returned the probe: no queue takes it"
+  # With the firehose, switched through the management API as above.
+  curl -fsS -u "$rmq_user:$rmq_pass" -X PUT -H 'content-type: application/json' -d '{"tracing":true}' "$mgmt_url/api/vhosts/%2F" >/dev/null
+  run "$bin/rmqdiag" trace probe --agent "$URL_ro" --probe-addrs "$amqp_addr" --exchange orders --key order.created --expire 30s --wait 4s --execute --format json
+  expect_eq "a probe with the firehose exits with 0" "$RC" "0"
+  echo "$OUT" >"$work/probe.json"
+  check "the probe was confirmed" test "$(json_get "$work/probe.json" 'd["sends"][0]["confirmed"]')" = True
+  check "the firehose saw the queues the broker chose for the probe" test "$(json_get "$work/probe.json" 'sorted(d["messages"][0]["events"][0]["routed_queues"])')" = "['audit.q', 'orders.all', 'orders.new']"
+  check "the shovel that moved the probe on is named" test "$(json_get "$work/probe.json" 'any(e.get("by") == "shovel ship" for e in d["messages"][0]["events"])')" = True
+  check "the probe carries its marks" test "$(json_get "$work/probe.json" 'd["messages"][0]["events"][0]["headers"]["x-rmqdiag-probe"]')" = 1
+  curl -fsS -u "$rmq_user:$rmq_pass" -X PUT -H 'content-type: application/json' -d '{"tracing":false}' "$mgmt_url/api/vhosts/%2F" >/dev/null
+else
+  skip "probe messages (from 0.3.0)"
+fi
+
 echo "== federation and shovels"
 if version_ge 0.3.0; then
   # route_check.py left a running link (fed.events from the vhost fedup) and the shovel ship.

@@ -49,7 +49,7 @@ A message that is held back by a TTL given to the message itself (not to the que
 
 ## How sure a step is
 
-`inferred` is the normal case: the configuration says so. `unknown` is a step the configuration does not decide: the bindings of a headers exchange asked without headers, the queues of a hash exchange, everything after a shovel that leaves the cluster. Both the text (`?`) and the JSON (`confidence`) show it. A third level, `confirmed`, is for steps that were seen: `trace live` produces it.
+`inferred` is the normal case: the configuration says so. `unknown` is a step the configuration does not decide: the bindings of a headers exchange asked without headers, the queues of a hash exchange, everything after a shovel that leaves the cluster. Both the text (`?`) and the JSON (`confidence`) show it. A third level, `confirmed`, is for steps that were seen: `trace live` and `trace probe` produce it.
 
 ## Findings
 
@@ -132,6 +132,43 @@ rmqdiag trace message --config rmqdiag.json --probe-addrs rmq-01:5672 --queue or
 Up to `--count` messages (10 by default, at most 100) are read with `basic.get` without an acknowledgement and put back with one `basic.nack` with requeue, so they keep their order; the bodies are not shown. Putting a message back marks it redelivered. A quorum queue counts every return as a delivery, and a message that reaches the delivery limit is dead-lettered or dropped (checked on 4.2: four reads of a queue with a limit of three lost the message), so quorum queues are refused; streams are not read either. The probe credentials need read permission on the queue. Findings: `message-dead-lettered` (info: how many of the messages read are dead letters, from which queue and why) and `message-dead-letter-loop` (warning: a message that died three times or more in the same queue for the same reason).
 
 `trace live` reads the same headers from the copies of the firehose: a message delivered from a dead-letter queue shows where it died, which is the hop the firehose itself does not copy, and the queue it died in is no longer listed as holding it.
+
+## Probe messages: `trace probe`
+
+`rmqdiag trace probe` publishes probe messages and follows them. It answers "does a message with this key get through, and how fast" without waiting for real traffic.
+
+```bash
+rmqdiag trace probe --config rmqdiag.json --probe-addrs rmq-01:5672 --exchange orders --key order.created              # checks and the plan
+rmqdiag trace probe --config rmqdiag.json --probe-addrs rmq-01:5672 --exchange orders --key order.created --execute
+rmqdiag trace probe --config rmqdiag.json --probe-addrs rmq-01:5672 --exchange routing --key stop --no-firehose --execute
+```
+
+```
+probe rmqdiag-probe-ce9b22b4-1: confirmed by the broker in 2.4 ms
+  first copy seen +2ms after the publish
+message rmqdiag-probe-ce9b22b4-1 (13 bytes)
+  +0ms      published to orders, key "order.created", by user probe on rabbit@rmq-01  → orders.new, orders.all, audit.q
+  +0ms      delivered from orders.new to 10.0.0.5:56158 -> 10.0.0.1:5672 on rabbit@rmq-01
+  +1ms      published to audit, key "shipped", by shovel ship on rabbit@rmq-01  → audit.q
+  still in: audit.q, orders.all (not delivered while the trace ran)
+
+probe rmqdiag-probe-014689be-1: confirmed in 2.3 ms, and RETURNED: 312 NO_ROUTE
+```
+
+Each probe is published with publisher confirms and `mandatory`: the broker says how long it took to take the message (or refuses it), and sends back one that no queue takes. With the firehose on (switched by the agents as in `trace live`, or used as it is when it is already on) the copies show the queues the broker put the probe into, which consumer got it from which queue and how long after the publish, and where a shovel took it next; the copy of a dead-lettered probe that is delivered again shows its death. `--no-firehose` publishes without it: only the confirms and the returns.
+
+A probe is a real message: the consumers of the queues it reaches get it like any other. The plan, shown before anything is sent, lists these queues and who gets the probe there (a consumer, a shovel, or nobody). The probe carries the message id `rmqdiag-probe-<run>-<n>`, the header `x-rmqdiag-probe`, the app id `rmqdiag` and the body `--payload`, so that an application can recognise and skip it, and it expires after `--expire` (5 minutes by default) so that it does not stay in a queue nobody reads; an expired probe is dead-lettered like any message. Up to 10 probes per run (`--count`), followed for `--wait` (10 seconds by default, at most 2 minutes). The probe credentials need write permission on the exchange.
+
+| Finding | Severity | When |
+|---|---|---|
+| The broker refused the probe (`probe-nacked`) | critical | a negative confirm: a queue full with `reject-publish`, a queue that is down |
+| The broker did not confirm the probe (`probe-not-confirmed`) | critical | no confirm within 5 seconds: an alarm, or a queue that does not answer |
+| The broker returned the probe: no queue takes it (`probe-returned`) | warning | `basic.return` with `NO_ROUTE` |
+| A queue with consumers did not deliver the probe (`probe-not-delivered`) | info | the probe is still in a queue that has consumers when `--wait` is over: a backlog in front of it, or slow consumers |
+| The probe reached its consumer late (`probe-slow-delivery`) | info | one second or more from the publish to the delivery |
+| The broker routed a message other than the configuration says (`trace-route-differs`) | warning | as in `trace live` |
+
+Checked on a live RabbitMQ 4.2 and 3.13: a probe routed to three queues and moved on by a shovel, a returned probe (`312 NO_ROUTE`), probes without the firehose. The cluster job follows a probe with the firehose switched on and off by the agents on three nodes; the end-to-end run checks the plan, the confirms, the return and the copies of a probe.
 
 ## Federation and shovels: `federation`
 
