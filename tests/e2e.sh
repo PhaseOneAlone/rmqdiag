@@ -593,7 +593,11 @@ if version_ge 0.3.0; then
   api_post /api/exchanges/%2F/orders/publish '{"properties":{"message_id":"e2e-1"},"routing_key":"order.created","payload":"one","payload_encoding":"string"}' >/dev/null
   api_post /api/exchanges/%2F/routing/publish '{"properties":{"message_id":"e2e-2"},"routing_key":"nowhere","payload":"two","payload_encoding":"string"}' >/dev/null
   sleep 1
+  api_post /api/exchanges/%2F/orders/publish '{"properties":{"message_id":"e2e-3"},"routing_key":"order.ttl","payload":"three","payload_encoding":"string"}' >/dev/null
+  sleep 1
   api_post /api/queues/%2F/orders.all/get '{"count":10,"ackmode":"ack_requeue_false","encoding":"auto"}' >/dev/null
+  sleep 1
+  api_post /api/queues/%2F/orders.dead/get '{"count":10,"ackmode":"ack_requeue_false","encoding":"auto"}' >/dev/null
   wait "$live_pid"
   expect_eq "trace live --execute exits with 0" "$?" "0"
   OUT="$(cat "$work/live.txt")"
@@ -605,10 +609,31 @@ if version_ge 0.3.0; then
   expect_contains "a message no queue took is seen as dropped" "$OUT" "dropped, no queue took it"
   expect_contains "and is a finding" "$OUT" "Messages were dropped: no queue took them"
   if contains "$OUT" "routes the first publish to"; then fail "the configuration and the broker agree"; else pass "the configuration and the broker agree"; fi
+  expect_contains "the history in the headers shows the dead-letter hop the firehose does not copy" "$OUT" "dead-lettered from queue orders.ttl (expired)"
   check "the firehose is still on: it was not ours" test "$(api /api/vhosts/%2F | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["tracing"])')" = True
   api_put /api/vhosts/%2F '{"tracing":false}'
+
+  echo "== the head of a queue and the past of its messages"
+  api_post /api/exchanges/%2F/orders/publish '{"properties":{"message_id":"e2e-4"},"routing_key":"order.ttl","payload":"four","payload_encoding":"string"}' >/dev/null
+  sleep 3
+  run "$bin/rmqdiag" trace message --agent "$URL_ro" --probe-addrs "$amqp_addr" --queue orders.dead
+  expect_eq "trace message without --execute exits with 0" "$RC" "0"
+  expect_contains "and reads nothing" "$OUT" "nothing was read"
+  run "$bin/rmqdiag" trace message --agent "$URL_ro" --probe-addrs "$amqp_addr" --queue orders.dead --execute
+  expect_eq "trace message --execute exits with 0" "$RC" "0"
+  expect_contains "the message is found at the head of the queue" "$OUT" "message e2e-4"
+  expect_contains "its x-death says where it expired" "$OUT" "dead-lettered from queue orders.ttl (expired), it had come through exchange orders with key order.ttl"
+  expect_contains "the queue is said to hold dead letters" "$OUT" "Messages in the queue were dead-lettered"
+  # The queue statistics lag by seconds: read the queue again instead.
+  run "$bin/rmqdiag" trace message --agent "$URL_ro" --probe-addrs "$amqp_addr" --queue orders.dead --execute --format json
+  expect_eq "the message is back at the head of the queue" "$(echo "$OUT" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["messages"][0]["message_id"])')" "e2e-4"
+  check "the JSON names the death" test "$(echo "$OUT" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["messages"][0]["history"]["deaths"][0]["reason"])')" = expired
+  api_put /api/queues/%2F/e2e.qq '{"durable":true,"arguments":{"x-queue-type":"quorum"}}' >/dev/null
+  run "$bin/rmqdiag" trace message --agent "$URL_ro" --probe-addrs "$amqp_addr" --queue e2e.qq --execute
+  expect_eq "a quorum queue is not read" "$RC" "1"
+  expect_contains "the refusal says why" "$OUT" "delivery limit"
 else
-  skip "real messages through the firehose (from 0.3.0)"
+  skip "real messages through the firehose and the past of messages (from 0.3.0)"
 fi
 
 echo "== authentication"

@@ -107,6 +107,32 @@ What it does not see. The firehose does not copy dead-lettering: an expired or r
 
 Checked on a live RabbitMQ 4.2 and 3.13: a published message with its routed queues, a shovel that moves it on, a dropped message, a headers exchange, a delivery by `basic.get`, Ctrl+C (the firehose goes off) and a killed rmqdiag (the agent turned the firehose off when the time limit ran out). The cluster job publishes through one node, takes the message through another and finds both copies; the end-to-end run reads a firehose that was already on and leaves it on.
 
+## The past of a message: `trace message`
+
+A message that was dead-lettered or moved by a shovel carries its past in its headers. `rmqdiag trace message` reads the head of a queue and tells it:
+
+```bash
+rmqdiag trace message --config rmqdiag.json --probe-addrs rmq-01:5672 --queue orders.dead            # checks only
+rmqdiag trace message --config rmqdiag.json --probe-addrs rmq-01:5672 --queue orders.dead --execute
+```
+
+```
+1. message order-7, 120 bytes, published to (default) with key "ship.out"
+   dead-lettered from queue orders.ttl (expired), it had come through exchange orders with key order.ttl, last at 2026-12-11T13:06:57Z
+   moved by shovel ship2 from orders.dead to ship.out, at 2026-12-11T13:06:57Z
+```
+
+| Header | What it says |
+|---|---|
+| `x-death` | every queue that gave the message up: the queue, the reason (`expired`, `maxlen`, `rejected`, `delivery_limit`), the exchange and routing keys it had come with, how many times, and when last |
+| `x-first-death-*`, `x-last-death-*` | the queue, reason and exchange of the first and the last death |
+| `x-shovelled`, `x-shovelled-timestamp` | the shovels that moved it and when; only shovels with `add-forward-headers` (and `add-timestamp-header`) write them. Only the hosts of the shovel URIs are kept |
+| `x-delivery-count` | how many times a quorum queue delivered it before |
+
+Up to `--count` messages (10 by default, at most 100) are read with `basic.get` without an acknowledgement and put back with one `basic.nack` with requeue, so they keep their order; the bodies are not shown. Putting a message back marks it redelivered. A quorum queue counts every return as a delivery, and a message that reaches the delivery limit is dead-lettered or dropped (checked on 4.2: four reads of a queue with a limit of three lost the message), so quorum queues are refused; streams are not read either. The probe credentials need read permission on the queue. Findings: `message-dead-lettered` (info: how many of the messages read are dead letters, from which queue and why) and `message-dead-letter-loop` (warning: a message that died three times or more in the same queue for the same reason).
+
+`trace live` reads the same headers from the copies of the firehose: a message delivered from a dead-letter queue shows where it died, which is the hop the firehose itself does not copy, and the queue it died in is no longer listed as holding it.
+
 ## Not covered
 
 The route is the one the configuration allows, not the one a message took: the consumers of a queue and what they do with the message (a consumer that publishes elsewhere) are not part of it. Which queue a hash exchange chooses depends on the message. Another broker is a place where the route ends. Following real messages is `trace live` below.

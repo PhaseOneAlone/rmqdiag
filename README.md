@@ -289,6 +289,7 @@ rmqdiag watch    --config rmqdiag.json --duration 30m         # record rates, ba
 | `links` | the nodes among themselves: round trip, traffic, partitions, distribution buffers |
 | `trace route` | where a message goes: exchanges, bindings, dead-lettering, shovels, federation, from the configuration |
 | `trace live` | real messages through the firehose: published where, routed to which queues, delivered to whom |
+| `trace message` | the head of a queue and the past of its messages: dead-lettering (`x-death`), shovels |
 | `scenario list` / `scenario run` | degradation scenarios |
 | `report --from file.json` | HTML report from a snapshot, a scenario run record or a recording |
 
@@ -336,6 +337,8 @@ The route is read from the configuration, nothing is observed: every step is `in
 ```bash
 rmqdiag trace live --config rmqdiag.json --probe-addrs rmq-01:5672 --duration 30s --execute
 ```
+
+`rmqdiag trace message` reads the head of a queue (`basic.get`, put back in order) and shows what the messages carry about their past: where they were dead-lettered and why (`x-death`), which shovels moved them (`x-shovelled`). Quorum queues are refused: every read counts toward their delivery limit. More in [docs/trace.md](docs/trace.md#the-past-of-a-message-trace-message).
 
 ## The nodes among themselves (`links`)
 
