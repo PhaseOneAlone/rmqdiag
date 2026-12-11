@@ -3,7 +3,7 @@
 The tool checks how a RabbitMQ cluster works and how applications use it, runs degradation scenarios (for example `drain`/`revive` of a node) and builds a report of what happened.
 
 - **`rmqdiag`** — the CLI, the main tool: collects data, finds problems, runs scenarios, builds HTML reports.
-- **`rmqdiag-agent`** — an agent on every RabbitMQ host: gives the CLI a snapshot of the broker (management API) and of the host (CPU, iowait, load, memory, disk) and, with `--allow-actions`, runs allowlisted actions (`drain`, `revive`, `await-quorum`, `rebalance`).
+- **`rmqdiag-agent`** — an agent on every RabbitMQ host: gives the CLI a snapshot of the broker (management API) and of the host (CPU, iowait, load, memory, disk) and, with `--allow-actions`, runs allowlisted actions (`drain`, `revive`, `await-quorum`, `rebalance`, `trace-on`).
 
 The architecture, the life of a scenario and the safety model are described in [How it works](#how-it-works); every scenario has its own sequence diagram in [docs/scenarios.md](docs/scenarios.md).
 
@@ -288,6 +288,7 @@ rmqdiag watch    --config rmqdiag.json --duration 30m         # record rates, ba
 | `apps` | applications and the broker: connections, publishers and consumers grouped by application, the queues and who reads them, the exchanges |
 | `links` | the nodes among themselves: round trip, traffic, partitions, distribution buffers |
 | `trace route` | where a message goes: exchanges, bindings, dead-lettering, shovels, federation, from the configuration |
+| `trace live` | real messages through the firehose: published where, routed to which queues, delivered to whom |
 | `scenario list` / `scenario run` | degradation scenarios |
 | `report --from file.json` | HTML report from a snapshot, a scenario run record or a recording |
 
@@ -329,6 +330,12 @@ rmqdiag trace route --from topology.json --exchange orders --key order.created -
 ```
 
 The route is read from the configuration, nothing is observed: every step is `inferred`. A step the configuration does not decide is marked `?` (`unknown`): the bindings of a headers exchange when no `--header` was given, the queues of a hash exchange (the message goes to one of them), a shovel that delivers to another broker (the tree ends there). The findings name the places where a message is lost: no binding takes it (`route-unroutable`), a queue dead-letters to an exchange that does not exist (`route-dead-letter-exchange-missing`), a queue has a TTL or a length limit and no dead-letter exchange (`route-no-dead-letter`), a shovel or a federation link on the route is not running, a queue is down, the exchanges lead back to each other (`route-loop`), the route ends in a queue nobody reads. `--save` keeps the topology that was read, so that other messages can be followed later without a cluster (`--from`); `--fail-on` gives an exit code for scripts. More in [docs/trace.md](docs/trace.md).
+
+`rmqdiag trace live` follows real messages: it turns the firehose of a vhost on for every node through the agents (with a time limit, after which an agent turns it off by itself), reads the copies for `--duration`, turns it off and shows per message where it was published, with which key and by whom, which queues the broker put it into, which consumer got it and where a shovel moved it next; every such step is `confirmed`, and a message that went nowhere is the finding `trace-unroutable`. Without `--execute` only the checks and the plan run; the copies are read with the probe credentials. More in [docs/trace.md](docs/trace.md#real-messages-trace-live).
+
+```bash
+rmqdiag trace live --config rmqdiag.json --probe-addrs rmq-01:5672 --duration 30s --execute
+```
 
 ## The nodes among themselves (`links`)
 

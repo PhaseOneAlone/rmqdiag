@@ -88,6 +88,9 @@ for n in "${nodes[@]}"; do
 done
 docker exec -e RMQDIAG_TOKEN="$agent_token" -e RMQ_AGENT_URLS="${agent_urls# }" "$runner" bash /tests/cluster-rolling.sh /bin-dir || status=1
 echo
+echo "######## real messages through the firehose of every node"
+docker exec -e RMQDIAG_TOKEN="$agent_token" -e RMQ_AGENT_URLS="${agent_urls# }" "$runner" bash /tests/cluster-trace.sh /bin-dir || status=1
+echo
 echo "######## one node is stopped"
 docker stop "${nodes[2]}" >/dev/null || exit 2
 docker exec -e STOPPED_NODE="rabbit@${nodes[2]}" "$runner" bash /tests/cluster-e2e.sh /bin-dir down || status=1

@@ -572,6 +572,45 @@ else
   skip "the route of a message (from 0.3.0)"
 fi
 
+echo "== real messages through the firehose"
+if version_ge 0.3.0; then
+  # The agents of this run are not on the broker host (no rabbitmqctl there), so the firehose is switched
+  # through the management API and the trace uses it as it finds it; the cluster job switches it with the agents.
+  run "$bin/rmqdiag" trace live --agent "$URL_act" --probe-addrs "$amqp_addr" --duration 5s
+  expect_eq "trace live without --execute exits with 0" "$RC" "0"
+  expect_contains "the plan turns the firehose on, on the node" "$OUT" "Turn the firehose of vhost / on, on every node: $node"
+  expect_contains "the dry run changes nothing" "$OUT" "nothing was changed"
+  run "$bin/rmqdiag" trace live --agent "$URL_ro" --probe-addrs "$amqp_addr" --duration 5s
+  expect_eq "an agent without actions cannot switch the firehose" "$RC" "1"
+  expect_contains "the refusal names the flag" "$OUT" "--allow-actions"
+
+  api_put() { curl -fsS -u "$rmq_user:$rmq_pass" -X PUT -H 'content-type: application/json' -d "$2" "$mgmt_url$1"; }
+  api_post() { curl -fsS -u "$rmq_user:$rmq_pass" -X POST -H 'content-type: application/json' -d "$2" "$mgmt_url$1"; }
+  api_put /api/vhosts/%2F '{"tracing":true}'
+  "$bin/rmqdiag" trace live --agent "$URL_ro" --probe-addrs "$amqp_addr" --duration 8s --execute >"$work/live.txt" 2>&1 &
+  live_pid=$!
+  sleep 3
+  api_post /api/exchanges/%2F/orders/publish '{"properties":{"message_id":"e2e-1"},"routing_key":"order.created","payload":"one","payload_encoding":"string"}' >/dev/null
+  api_post /api/exchanges/%2F/routing/publish '{"properties":{"message_id":"e2e-2"},"routing_key":"nowhere","payload":"two","payload_encoding":"string"}' >/dev/null
+  sleep 1
+  api_post /api/queues/%2F/orders.all/get '{"count":10,"ackmode":"ack_requeue_false","encoding":"auto"}' >/dev/null
+  wait "$live_pid"
+  expect_eq "trace live --execute exits with 0" "$?" "0"
+  OUT="$(cat "$work/live.txt")"
+  expect_contains "a firehose that is already on is used and left on" "$OUT" "already on: it is used as it is and left on"
+  expect_contains "the published message is seen with the queues the broker chose" "$OUT" 'published to orders, key "order.created"'
+  expect_contains "the queues are the routed ones" "$OUT" "orders.new, orders.all"
+  expect_contains "the shovel that moved it is named" "$OUT" "by shovel ship"
+  expect_contains "the delivery from a queue is seen" "$OUT" "delivered from orders.all"
+  expect_contains "a message no queue took is seen as dropped" "$OUT" "dropped, no queue took it"
+  expect_contains "and is a finding" "$OUT" "Messages were dropped: no queue took them"
+  if contains "$OUT" "routes the first publish to"; then fail "the configuration and the broker agree"; else pass "the configuration and the broker agree"; fi
+  check "the firehose is still on: it was not ours" test "$(api /api/vhosts/%2F | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["tracing"])')" = True
+  api_put /api/vhosts/%2F '{"tracing":false}'
+else
+  skip "real messages through the firehose (from 0.3.0)"
+fi
+
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
 expect_eq "a wrong token is refused" "$RC" "1"

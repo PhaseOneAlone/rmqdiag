@@ -49,7 +49,7 @@ A message that is held back by a TTL given to the message itself (not to the que
 
 ## How sure a step is
 
-`inferred` is the normal case: the configuration says so. `unknown` is a step the configuration does not decide: the bindings of a headers exchange asked without headers, the queues of a hash exchange, everything after a shovel that leaves the cluster. Both the text (`?`) and the JSON (`confidence`) show it. A third level, `confirmed`, is for steps that were seen, with a trace or a probe message; it is not produced yet.
+`inferred` is the normal case: the configuration says so. `unknown` is a step the configuration does not decide: the bindings of a headers exchange asked without headers, the queues of a hash exchange, everything after a shovel that leaves the cluster. Both the text (`?`) and the JSON (`confidence`) show it. A third level, `confirmed`, is for steps that were seen: `trace live` produces it.
 
 ## Findings
 
@@ -68,6 +68,45 @@ A message that is held back by a TTL given to the message itself (not to the que
 
 The release checks build a broker through the management API (topic, direct, headers, fanout, hash and default exchanges, an alternate exchange, a queue with a TTL and a dead-letter exchange, a shovel, a federated exchange), publish a message per case, take every message out of every queue and compare. The queues that got the message are always on the predicted route, for the cases the configuration decides they are the same, and "unroutable" is predicted exactly when the broker says the message was not routed. This runs on RabbitMQ 4.2 and 3.13.
 
+## Real messages: `trace live`
+
+`rmqdiag trace route` says what the configuration allows; `rmqdiag trace live` shows what real messages did. It turns RabbitMQ's [firehose](https://www.rabbitmq.com/docs/firehose) of a vhost on for every node, reads the copies it makes for a while, turns it off and puts the copies together per message.
+
+```bash
+rmqdiag trace live --config rmqdiag.json --probe-addrs rmq-01:5672 --duration 30s            # checks and the plan only
+rmqdiag trace live --config rmqdiag.json --probe-addrs rmq-01:5672 --duration 30s --execute
+rmqdiag trace live --config rmqdiag.json --probe-addrs rmq-01:5672 --exchange orders --format json --execute
+```
+
+```
+message order-1 (2 bytes)
+  +0ms      published to orders, key "order.created", by user app on rabbit@rmq-01  → orders.new, orders.all, audit.q
+  +0ms      delivered from orders.new to 10.0.0.5:37788 -> 10.0.0.1:5672 on rabbit@rmq-01
+  +0ms      published to audit, key "shipped", by shovel ship on rabbit@rmq-01  → audit.q
+  +1025ms   delivered from orders.all to 10.0.0.6:41000 -> 10.0.0.2:5672 on rabbit@rmq-02
+  still in: audit.q (not delivered while the trace ran)
+
+message lost-1 (2 bytes)
+  +0ms      published to routing, key "stop", by user app on rabbit@rmq-01  dropped, no queue took it
+```
+
+Every line was seen, so every step is `confirmed`. A publish copy carries the exchange, the routing key, the user, the node and the queues the broker put the message into (an empty list means it was dropped); a deliver copy carries the queue, the consumer connection and whether it was a redelivery. Copies are put together by the message id, or by the body when there is none (so messages with the same body and no id are one). A publish that follows a delivery from a queue a shovel reads, to the exchange the shovel delivers to, is named after the shovel. The first publish of every message is compared with what `trace route` predicts; a difference is a finding.
+
+How it is switched. The firehose is per node and per vhost, so every agent turns it on for its own node (`rabbitmqctl trace_on -p VHOST`, the agent action `trace-on`, which needs only `--allow-actions`). The action is kept like a fault: it has a time limit (the duration plus two minutes) after which the agent turns the firehose off by itself if rmqdiag is gone, `rmqdiag dr status` lists it and `rmqdiag dr abort` removes it. rmqdiag binds its queue to `amq.rabbitmq.trace` before the firehose goes on, turns it off on every node at the end, also on an error or Ctrl+C, and leaves alone a firehose that was already on. The copies are read over AMQP with the probe credentials (`$RMQDIAG_PROBE_USER`, `$RMQDIAG_PROBE_PASSWORD`: read and configure permission on the vhost). Without `--execute` only the checks and the plan run; a node without an agent is refused, because the messages that pass there would not be seen.
+
+The cost. While it is on, every message published or delivered in the vhost is copied once more. Keep it short (`--duration`, at most 10 minutes) and bounded (`--max-events`, 10000 by default; reaching it is the finding `trace-truncated`).
+
+What it does not see. The firehose does not copy dead-lettering: an expired or rejected message appears again only when it is delivered from the dead-letter queue (`trace route` shows where it goes). A message that stays in a queue has no copy after its publish (it is listed as "still in"). Acknowledgements are not copied.
+
+| Finding | Severity | When |
+|---|---|---|
+| Messages were dropped: no queue took them (`trace-unroutable`) | warning | a publish copy with no routed queue |
+| The broker routed a message other than the configuration says (`trace-route-differs`) | warning | the routed queues of the first publish differ from the prediction of `trace route` (bindings changed meanwhile, or an exchange type the tool does not model) |
+| Messages were delivered again (`trace-redelivered`) | info | deliver copies marked as redeliveries |
+| The trace stopped at its limit of copies (`trace-truncated`) | info | `--max-events` was reached before `--duration` |
+
+Checked on a live RabbitMQ 4.2 and 3.13: a published message with its routed queues, a shovel that moves it on, a dropped message, a headers exchange, a delivery by `basic.get`, Ctrl+C (the firehose goes off) and a killed rmqdiag (the agent turned the firehose off when the time limit ran out). The cluster job publishes through one node, takes the message through another and finds both copies; the end-to-end run reads a firehose that was already on and leaves it on.
+
 ## Not covered
 
-The route is the one the configuration allows, not the one a message took: the consumers of a queue and what they do with the message (a consumer that publishes elsewhere) are not part of it. Which queue a hash exchange chooses depends on the message. Another broker is a place where the route ends. Following a real message, with timings, is the subject of the next stages of this release (see [the roadmap](../README.md#changelog)).
+The route is the one the configuration allows, not the one a message took: the consumers of a queue and what they do with the message (a consumer that publishes elsewhere) are not part of it. Which queue a hash exchange chooses depends on the message. Another broker is a place where the route ends. Following real messages is `trace live` below.
