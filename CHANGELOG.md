@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.3.1 — unreleased
+## v0.3.1 — 2026-12-11
 
 - RabbitMQ 4.3: network partitions are found again. Since 4.3 the metadata store is Khepri, there is no partition handling strategy and no node reports partitions: each side only sees the other as stopped, and rmqdiag 0.3.0 showed a node that was cut off as one that does not run. The agent has a new area, `view` (the nodes its node sees running), and rmqdiag compares the views of the agents: a node that one side sees running and the other does not is cut off. `status`, `links` and the HTML report show it as `CUT OFF`, `node-down` leaves it out, and `node-partition` is one finding per split with both sides; the broker view comes from the side that sees the most nodes. On 4.3 the hint says what the side without a majority can still do, and the `net-partition` scenario no longer points to a strategy. The views find a split on 4.2 and 3.13 too. An agent of an earlier version has no view: there, a partition on 4.3 still looks like a stopped node.
 - Release checks: the end-to-end runs and the cluster job also run on RabbitMQ 4.3. The cluster job cuts a node off with blackhole routes and checks the finding, also on 3.13, where the split is found the same way. 4.3 and 4.2 come back together by themselves; on 3.13 the partition stays (the ignore strategy) and the job restarts the node that was cut off. The end-to-end run declares a durable queue where RabbitMQ 4.3 denies a transient non-exclusive one.
