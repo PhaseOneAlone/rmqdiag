@@ -263,7 +263,7 @@ sequenceDiagram
     end
     CLI->>A: POST /v1/actions/net-partition/revert
     A->>N: iptables -D (the same rules)
-    Note over N: the cluster reconnects,<br/>cluster_partition_handling decides what happens next
+    Note over N: the cluster reconnects; before RabbitMQ 4.3<br/>cluster_partition_handling decides what happens next
     loop every --interval for --settle
         CLI->>AG: snapshot
     end

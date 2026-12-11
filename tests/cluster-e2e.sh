@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # The checks that need a cluster. Started by local-docker-cluster.sh inside a container next to the brokers.
 #   tests/cluster-e2e.sh BIN_DIR up|down
-# up: all nodes run; down: one node (STOPPED_NODE) has been stopped.
+# up: all nodes run; split: one node (SPLIT_NODE) is cut off from the others by the network;
+# down: one node (STOPPED_NODE) has been stopped.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib.sh
 . "$here/lib.sh"
 
-bin="$(cd "${1:?usage: cluster-e2e.sh BIN_DIR up|down}" && pwd)"
-phase="${2:?usage: cluster-e2e.sh BIN_DIR up|down}"
+bin="$(cd "${1:?usage: cluster-e2e.sh BIN_DIR up|split|down}" && pwd)"
+phase="${2:?usage: cluster-e2e.sh BIN_DIR up|split|down}"
 read -r -a urls <<<"${RMQ_CLUSTER_MGMT_URLS:?RMQ_CLUSTER_MGMT_URLS}"
 rmq_user="${RMQ_USER:?RMQ_USER}"
 rmq_pass="${RMQ_PASSWORD:?RMQ_PASSWORD}"
@@ -179,6 +180,31 @@ if [ "$phase" = up ]; then
     sleep 1
   done
   expect_eq "the queue with a replica on every node has all of them online" "$all_online" "1"
+elif [ "$phase" = split ]; then
+  echo "== a node cut off from the others by the network"
+  cut="${SPLIT_NODE:?SPLIT_NODE}"
+  if version_ge 0.3.1; then
+    # The nodes notice within net_ticktime (60 s by default).
+    found=0
+    for _ in $(seq 1 40); do
+      run_json "$bin/rmqdiag" analyze "${agent_args[@]}" --format json
+      echo "$OUT" >"$work/split.json"
+      if [ "$(json_get "$work/split.json" 'len([f for f in d if f["rule_id"] == "node-partition"])')" = 1 ]; then found=1; break; fi
+      sleep 3
+    done
+    expect_eq "the split is one finding" "$found" "1"
+    expect_eq "its subject is the side without a majority" "$(json_get "$work/split.json" '[f["subject"] for f in d if f["rule_id"] == "node-partition"][0]')" "$cut"
+    expect_eq "the evidence names both sides" "$(json_get "$work/split.json" 'sorted(e["label"] for f in d if f["rule_id"] == "node-partition" for e in f["evidence"])')" "['side with the majority', 'side without a majority']"
+    if contains "$OUT" '"node-down"'; then fail "a node cut off by the network is not down"; else pass "a node cut off by the network is not down"; fi
+    # The agent of the cut-off node goes first: its broker sees the others stopped, so the view of the cluster comes from the majority.
+    reversed=()
+    for ((i = ${#agent_args[@]} - 2; i >= 0; i -= 2)); do reversed+=("${agent_args[i]}" "${agent_args[i + 1]}"); done
+    run "$bin/rmqdiag" status "${reversed[@]}"
+    expect_contains "status shows the node as cut off" "$OUT" "CUT OFF"
+    expect_eq "with the agent of the cut-off node first, the two others run" "$(grep -cE '^rabbit@[^ ]+ .*  running  ' <<<"$OUT")" "2"
+  else
+    skip "a split seen in the views of the nodes (from 0.3.1)"
+  fi
 else
   echo "== the nodes among themselves with a node down"
   run "$bin/rmqdiag" links "${agent_args[@]}"
@@ -192,6 +218,9 @@ else
   check "the nodes that run still see each other" test "$(json_get "$work/snap-links.json" 'len([l for l in d.get("links", []) if l["to"] != "'"$STOPPED_NODE"'" and l.get("failed", 0) == 0])')" -ge 2
   run_json "$bin/rmqdiag" analyze "${agent_args[@]}" --format json
   if contains "$OUT" node-link-loss; then fail "a stopped node is not a lost link"; else pass "a stopped node is not a lost link"; fi
+  if version_ge 0.3.1; then
+    if contains "$OUT" node-partition; then fail "a stopped node is not a partition"; else pass "a stopped node is not a partition"; fi
+  fi
 
   echo "== health with a node down"
   stopped="${STOPPED_NODE:?STOPPED_NODE}"

@@ -183,7 +183,12 @@ fi
 echo "== watch"
 if version_ge 0.2.0; then
   # Traffic through the management API shows in the broker's message counters like any publisher.
-  curl -fsS -u "$rmq_user:$rmq_pass" -X PUT -H 'content-type: application/json' -d '{"durable":false}' "$mgmt_url/api/queues/%2F/rmqdiag-watch" >/dev/null
+  # A transient queue that is not exclusive is a deprecated feature in use; RabbitMQ 4.3 denies it.
+  transient=1
+  curl -fsS -u "$rmq_user:$rmq_pass" -X PUT -H 'content-type: application/json' -d '{"durable":false}' "$mgmt_url/api/queues/%2F/rmqdiag-watch" >/dev/null 2>&1 || {
+    transient=0
+    curl -fsS -u "$rmq_user:$rmq_pass" -X PUT -H 'content-type: application/json' -d '{"durable":true}' "$mgmt_url/api/queues/%2F/rmqdiag-watch" >/dev/null
+  }
   (
     for _ in $(seq 1 600); do
       curl -s -o /dev/null -u "$rmq_user:$rmq_pass" -X POST -H 'content-type: application/json' \
@@ -255,6 +260,9 @@ if version_ge 0.2.1; then
   check "the Erlang version of the node is known (from the node or from its metrics)" test "$(json_get "$work/snap-m.json" 'bool(d["nodes"][0].get("erlang_version") or d["metrics"][0].get("erlang_version"))')" = True
   check "the feature flags are listed, some enabled" test "$(json_get "$work/snap-f.json" 'len(d["feature_flags"]) > 5 and any(f["state"] == "enabled" for f in d["feature_flags"])')" = True
   check "the deprecated features are listed with their phase" test "$(json_get "$work/snap-f.json" 'len(d["deprecated_features"]) >= 3 and all(f["phase"] for f in d["deprecated_features"])')" = True
+  if version_ge 0.3.1; then
+    check "the node sends the cluster as it sees it" test "$(json_get "$work/snap-f.json" '[(v["node"], v["running"]) for v in d.get("views", [])] == [(d["nodes"][0]["name"], [d["nodes"][0]["name"]])]')" = True
+  fi
   run "$bin/rmqdiag" status --agent "$URL_ro"
   expect_contains "status has the versions column" "$OUT" "VERSION"
   expect_contains "status shows the Erlang version" "$OUT" ", Erlang "
@@ -316,14 +324,16 @@ if version_ge 0.2.1; then
   expect_eq "basic.get in a loop is reported for the queue" "$found_get" "1"
   expect_eq "a message that keeps coming back is reported for the queue" "$found_redelivered" "1"
 
-  # A transient queue that is not exclusive is a deprecated feature in use; RabbitMQ 3.13 does not detect it.
-  case "$(api /api/overview | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["rabbitmq_version"])')" in
-    3.*) skip "deprecated features in use (RabbitMQ 3.13 does not detect them)" ;;
-    *)
-      run "$bin/rmqdiag" analyze --agent "$URL_ro" --format json
-      check "a transient non-exclusive queue is a deprecated feature in use" test "$(python3 -I -c 'import json,sys; print(any(f["rule_id"] == "deprecated-features" and f["subject"] == "transient_nonexcl_queues" for f in json.loads(sys.argv[1])))' "$OUT")" = True
-      ;;
-  esac
+  # The transient queue of the watch run is a deprecated feature in use; RabbitMQ 3.13 does not detect it.
+  rmq_version="$(api /api/overview | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["rabbitmq_version"])')"
+  if [ "${rmq_version%%.*}" = 3 ]; then
+    skip "deprecated features in use (RabbitMQ 3.13 does not detect them)"
+  elif [ "$transient" = 0 ]; then
+    skip "deprecated features in use (RabbitMQ $rmq_version denies a transient non-exclusive queue)"
+  else
+    run "$bin/rmqdiag" analyze --agent "$URL_ro" --format json
+    check "a transient non-exclusive queue is a deprecated feature in use" test "$(python3 -I -c 'import json,sys; print(any(f["rule_id"] == "deprecated-features" and f["subject"] == "transient_nonexcl_queues" for f in json.loads(sys.argv[1])))' "$OUT")" = True
+  fi
 
   # What a live broker cannot be made to show here (a second node, a flag that is off, memory near the limit)
   # is checked on a saved snapshot: the analysis does not need a cluster.

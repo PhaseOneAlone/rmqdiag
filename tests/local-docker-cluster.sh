@@ -91,6 +91,41 @@ echo
 echo "######## real messages through the firehose of every node"
 docker exec -e RMQDIAG_TOKEN="$agent_token" -e RMQ_AGENT_URLS="${agent_urls# }" "$runner" bash /tests/cluster-trace.sh /bin-dir || status=1
 echo
+echo "######## one node is cut off from the others by the network"
+ip_of() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"; }
+# blackhole add|del: routes in the network namespace of the third node; the runner still reaches it.
+blackhole() {
+  docker run --rm --network "container:${nodes[2]}" --cap-add NET_ADMIN busybox:1.38 \
+    sh -c "ip route $1 blackhole $(ip_of "${nodes[0]}")/32 && ip route $1 blackhole $(ip_of "${nodes[1]}")/32"
+}
+# together: 0 every node sees all three running and no partition, 2 all run but a partition is still reported, 1 otherwise.
+together() {
+  local rc=0
+  for n in "${nodes[@]}"; do
+    docker exec "$runner" curl -fsS -u "$user:$pass" "http://$n:15672/api/nodes?columns=name,running,partitions" 2>/dev/null |
+      python3 -I -c 'import json,sys; ns = json.load(sys.stdin); sys.exit(1 if len(ns) != 3 or not all(x["running"] for x in ns) else 2 if any(x.get("partitions") for x in ns) else 0)'
+    case $? in 0) ;; 2) rc=2 ;; *) return 1 ;; esac
+  done
+  return "$rc"
+}
+blackhole add || exit 2
+docker exec -e SPLIT_NODE="rabbit@${nodes[2]}" "$runner" bash /tests/cluster-e2e.sh /bin-dir split || status=1
+blackhole del || exit 2
+# RabbitMQ 4.3 (Khepri) comes back together by itself. With Mnesia and the ignore strategy the partition stays
+# until the cut-off node is restarted, as the documentation on partitions says.
+healed=0
+for _ in $(seq 1 40); do
+  together
+  case $? in 0) healed=1; break ;; 2) break ;; esac
+  sleep 3
+done
+if [ "$healed" = 0 ]; then
+  echo "the partition stays: restarting rabbit@${nodes[2]}"
+  docker exec "${nodes[2]}" rabbitmqctl stop_app >/dev/null && docker exec "${nodes[2]}" rabbitmqctl start_app >/dev/null
+  for _ in $(seq 1 40); do together && { healed=1; break; }; sleep 3; done
+fi
+[ "$healed" = 1 ] || { echo "the cluster did not come back together" >&2; exit 2; }
+echo
 echo "######## one node is stopped"
 docker stop "${nodes[2]}" >/dev/null || exit 2
 docker exec -e STOPPED_NODE="rabbit@${nodes[2]}" "$runner" bash /tests/cluster-e2e.sh /bin-dir down || status=1
