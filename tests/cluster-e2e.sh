@@ -171,6 +171,38 @@ if [ "$phase" = up ]; then
   run "$bin/rmqdiag" scenario run node-stop "${agent_args[@]}" --node "$member_a"
   expect_eq "and node-stop passes the dry run on the former member" "$RC" "0"
 
+  if version_ge 0.5.0; then
+    echo "== the cost of replicas"
+    amqp_addrs=""
+    for u in "${urls[@]}"; do h="${u#*://}"; amqp_addrs+="${h%%:*}:5672,"; done
+    amqp_addrs="${amqp_addrs%,}"
+    bench_queues() { api "${urls[0]}/api/queues/%2F?columns=name" | python3 -I -c 'import json,sys; print(len([q for q in json.load(sys.stdin) if q["name"].startswith("rmqdiag-bench-")]))'; }
+    RMQDIAG_PROBE_USER="$rmq_user" RMQDIAG_PROBE_PASSWORD="$rmq_pass" run "$bin/rmqdiag" bench "${agent_args[@]}" --probe-addrs "$amqp_addrs" --replicas 3,5 --execute
+    expect_eq "more replicas than running nodes are refused" "$RC" "1"
+    expect_contains "the refusal counts the nodes" "$OUT" "5 replicas need 5 running nodes, the cluster has 3"
+    RMQDIAG_PROBE_USER="$rmq_user" RMQDIAG_PROBE_PASSWORD="$rmq_pass" "$bin/rmqdiag" bench "${agent_args[@]}" --probe-addrs "$amqp_addrs" \
+      --queues 3 --producers 3 --consumers 3 --replicas 1,3 --rates 100,200 --step 8s --warmup 3s --execute --format json --html "$work/replicas.html" \
+      >"$work/replicas.json" 2>"$work/replicas.txt"
+    expect_eq "a comparison of replicas exits with 0" "$?" "0"
+    expect_eq "the JSON is a comparison with one run for each number of replicas" "$(json_get "$work/replicas.json" 'd["kind"], [r["spec"]["replicas"] for r in d["runs"]]')" "('bench-compare', [1, 3])"
+    expect_eq "the agents saw the replicas the queues had" "$(json_get "$work/replicas.json" '[k["seen"] for k in d["costs"]]')" "[1, 3]"
+    expect_eq "the leaders spread over the nodes" "$(json_get "$work/replicas.json" 'sorted(n["bench_leaders"] for n in d["runs"][1]["steps"][-1]["broker"]["nodes"])')" "[1, 1, 1]"
+    expect_eq "with three replicas every node holds a replica of every queue" "$(json_get "$work/replicas.json" 'sorted(n["bench_members"] for n in d["runs"][1]["steps"][-1]["broker"]["nodes"])')" "[3, 3, 3]"
+    check "the runs compare at a rate both carried" test "$(json_get "$work/replicas.json" 'd["at_rate"] in (100, 200)')" = True
+    check "two more replicas send at least a message more between the nodes per message" test "$(json_get "$work/replicas.json" 'd["costs"][1]["inter_node_bytes_per_msg"] - d["costs"][0].get("inter_node_bytes_per_msg", 0) > 1024')" = True
+    check "the text ends with the cost of the replicas" grep -q '^Cost of the replicas against 1' "$work/replicas.txt"
+    check "the comparison page is one file without scripts" bash -c "grep -q 'The cost of the replicas' '$work/replicas.html' && ! grep -qi '<script' '$work/replicas.html'"
+    expect_eq "the queues of both runs are deleted" "$(bench_queues)" "0"
+    dist_ok=1
+    for a in "${agent_args[@]}"; do
+      [ "$a" = --agent ] && continue
+      [ "$(curl -s -H "Authorization: Bearer $RMQDIAG_TOKEN" "$a/v1/dist" | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)["peers"]))')" = 2 ] || dist_ok=0
+    done
+    expect_eq "every agent reads the links of its node to the two others" "$dist_ok" "1"
+    run "$bin/rmqdiag" report --from "$work/replicas.json" --html "$work/replicas-again.html"
+    check "report --from takes the JSON of a comparison" grep -q 'Sustained · 1 replica' "$work/replicas-again.html"
+  fi
+
   # What the second phase needs: a queue with a replica on every node, so that the two nodes that stay
   # depend on each other once the third is stopped (a quorum queue exists in every RabbitMQ version).
   api -X PUT -H 'content-type: application/json' -d '{"durable":true,"arguments":{"x-queue-type":"quorum"}}' "${urls[0]}/api/queues/%2F/rmqdiag-trio" >/dev/null

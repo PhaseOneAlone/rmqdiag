@@ -48,6 +48,7 @@ The CLI talks to RabbitMQ only through the agents (the management API on the age
 | `GET /v1/info` | node name, host name, host addresses, available actions and tools, injected faults |
 | `GET /v1/snapshot?scope=all\|broker\|host\|metrics\|network\|view` | broker state (management API: overview, nodes, queues, connections, channels, consumers, federation links, listeners, feature flags), host state (`/proc`: CPU, iowait, load, memory, TCP sockets by state, kernel settings of the connections; the clock from the kernel; disk), the round trip time to the other nodes (`network`), the nodes the node sees running (`view`) and metrics (the `rabbitmq_prometheus` plugin: counters, gauges and rates over the last 30 seconds) |
 | `GET /v1/healthchecks?cert_days=N&port=P` | the RabbitMQ health checks of the node of the agent (alarms, listeners, virtual hosts, certificates, quorum and mirror safety) |
+| `GET /v1/dist` | the bytes the node has sent to and received from each other node over the Erlang distribution, read when asked (`rabbitmq_prometheus`) |
 | `GET /v1/raft?vhost=V&queue=Q` | the Raft state of named quorum queues on the node (commit latency and indexes, from the detailed view of the `rabbitmq_prometheus` plugin) |
 | `POST /v1/actions/NAME` | run an allowlisted action (`drain`, `revive`, `node-stop`, `net-partition`, ...) |
 | `POST /v1/actions/NAME/revert` | undo a fault |
@@ -293,7 +294,7 @@ rmqdiag watch    --config rmqdiag.json --duration 30m         # record rates, ba
 | `trace message` | the head of a queue and the past of its messages: dead-lettering (`x-death`), shovels |
 | `trace probe` | publish marked probe messages and follow them: confirm time, returns, queues, consumers |
 | `federation` | federation links, policies without a link, the backlog of downstream clusters, shovels |
-| `bench` | load test: rising rates through test queues, the rate the cluster sustains and what limits it |
+| `bench` | load test: rising rates through test queues, the rate the cluster sustains and what limits it; `--replicas` compares the cost of 3, 5 or 7 replicas |
 | `scenario list` / `scenario run` | degradation scenarios |
 | `report --from file.json` | HTML report from a snapshot, a scenario run record, a recording, a bench or the JSON of a trace command |
 
@@ -358,6 +359,8 @@ All of them write a self-contained HTML page with `--html FILE`: the route as a 
 rmqdiag bench --config rmqdiag.json --probe-addrs rmq-01:5672,rmq-02:5672,rmq-03:5672 \
   --queues 3 --producers 9 --consumers 6 --rates 5000,20000,40000 --execute --html bench.html
 ```
+
+`--replicas 3,5,7` runs the same steps once for each number of replicas of the quorum queues (`x-quorum-initial-group-size`) and compares them: the rate each sustained, how many nodes may stop, and at the highest rate every run carried the latency, the bytes the nodes sent to each other per message and the CPU of the nodes. RabbitMQ puts at most one replica on a node, so the bench refuses more replicas than running nodes and reports the replicas the queues really had.
 
 ## The nodes among themselves (`links`)
 

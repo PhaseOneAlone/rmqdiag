@@ -762,6 +762,24 @@ if version_ge 0.4.0; then
 else
   skip "bench (from 0.4.0)"
 fi
+if version_ge 0.5.0; then
+  run "$bin/rmqdiag" bench --agent "$URL_ro" --probe-addrs "$amqp_addr" --replicas 3 --type classic
+  expect_eq "replicas of a classic queue are a usage error" "$RC" "2"
+  run "$bin/rmqdiag" bench --agent "$URL_ro" --probe-addrs "$amqp_addr" --replicas 1,3 --expect-rate 100
+  expect_eq "--expect-rate with several numbers of replicas is a usage error" "$RC" "2"
+  run "$bin/rmqdiag" bench --agent "$URL_ro" --probe-addrs "$amqp_addr" --replicas 1,3 --execute
+  expect_eq "more replicas than running nodes are refused" "$RC" "1"
+  expect_contains "the refusal counts the nodes" "$OUT" "3 replicas need 3 running nodes, the cluster has 1"
+  expect_eq "and nothing is declared" "$(bench_queues)" "0"
+  "$bin/rmqdiag" bench --agent "$URL_ro" --probe-addrs "$amqp_addr" --replicas 1 --rates 200 --step 5s --warmup 1s --execute --format json >"$work/bench-r1.json" 2>/dev/null
+  expect_eq "a bench with one number of replicas is one run" "$(json_get "$work/bench-r1.json" 'd["kind"], d["spec"]["replicas"]')" "('bench', 1)"
+  expect_eq "the agent saw the queue with one replica" "$(json_get "$work/bench-r1.json" 'd["steps"][0]["broker"]["replicas"]')" "1"
+  expect_eq "its queues are deleted" "$(bench_queues)" "0"
+  check "the agent reads the distribution links of its node" test "$(curl -s -H "Authorization: Bearer $token" "$URL_ro/v1/dist" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["node"].startswith("rabbit@"))')" = True
+  check "an agent whose metrics endpoint does not answer says so" bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer $token' '$URL_noprom/v1/dist')\" = 503 ]"
+else
+  skip "bench --replicas (from 0.5.0)"
+fi
 
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
