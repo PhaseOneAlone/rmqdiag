@@ -724,6 +724,45 @@ else
   skip "federation and shovels (from 0.3.0)"
 fi
 
+echo "== bench"
+if version_ge 0.4.0; then
+  bench_queues() { api '/api/queues/%2F?columns=name' | python3 -I -c 'import json,sys; print(len([q for q in json.load(sys.stdin) if q["name"].startswith("rmqdiag-bench-")]))'; }
+  run "$bin/rmqdiag" bench --agent "$URL_ro" --probe-addrs "$amqp_addr" --rates 200,400 --step 5s --warmup 1s
+  expect_eq "bench without --execute exits with 0" "$RC" "0"
+  expect_contains "the plan shows the steps" "$OUT" "200, 400 msg/s"
+  expect_contains "and nothing is sent" "$OUT" "Without --execute nothing is sent."
+  expect_eq "the plan declares no queue" "$(bench_queues)" "0"
+  run "$bin/rmqdiag" bench --agent "$URL_ro" --probe-addrs "$amqp_addr" --queues 0
+  expect_eq "a bench without queues is a usage error" "$RC" "2"
+
+  "$bin/rmqdiag" bench --agent "$URL_ro" --probe-addrs "$amqp_addr" --rates 200,400 --step 5s --warmup 1s --execute \
+    --format json --html "$work/bench.html" >"$work/bench.json" 2>"$work/bench.txt"
+  expect_eq "a bench exits with 0" "$?" "0"
+  check "the bench prints the steps" grep -q '^STEP ' "$work/bench.txt"
+  check "every step passed" grep -q 'Every step passed' "$work/bench.txt"
+  check "the JSON is a bench" test "$(json_get "$work/bench.json" 'd["kind"]')" = bench
+  expect_eq "the cluster sustained the last rate" "$(json_get "$work/bench.json" 'd["capacity"]')" "400"
+  expect_eq "the broker side names the node that led the queue" "$(json_get "$work/bench.json" 'sum(n["bench_leaders"] for n in d["steps"][0]["broker"]["nodes"])')" "1"
+  expect_eq "the confirms were measured" "$(json_get "$work/bench.json" 'all(s["confirm_ms"]["p99"] > 0 for s in d["steps"])')" "True"
+  expect_eq "the queues of the bench are deleted" "$(bench_queues)" "0"
+  check "the bench page is one file without scripts" bash -c "grep -q '<title>Load test</title>' '$work/bench.html' && ! grep -qi '<script' '$work/bench.html'"
+  check "the bench page has no password" bash -c "! grep -qF '$rmq_pass' '$work/bench.html' '$work/bench.json' '$work/bench.txt'"
+  run "$bin/rmqdiag" report --from "$work/bench.json" --html "$work/bench-again.html"
+  check "report --from takes the JSON of a bench" grep -q 'Rate by step' "$work/bench-again.html"
+
+  run "$bin/rmqdiag" bench --agent "$URL_ro" --probe-addrs "$amqp_addr" --rates 200 --step 5s --warmup 1s --max-p99 1us --expect-rate 200 --execute
+  expect_eq "a step above --max-p99 fails, and --expect-rate exits with 3" "$RC" "3"
+  expect_contains "the failed step is named" "$OUT" "Step 1 (200 msg/s) failed"
+  expect_contains "with a likely limit" "$OUT" "Likely limit:"
+  expect_eq "the queues of a failed bench are deleted too" "$(bench_queues)" "0"
+
+  raft() { curl -s -H "Authorization: Bearer $token" "$1/v1/raft?vhost=%2F&queue=e2e.qq"; }
+  check "the agent reads the Raft state of a quorum queue" test "$(raft "$URL_ro" | python3 -I -c 'import json,sys; print([q["queue"] for q in json.load(sys.stdin)["queues"]])')" = "['e2e.qq']"
+  check "an agent whose metrics endpoint does not answer says so" bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer $token' '$URL_noprom/v1/raft?vhost=%2F&queue=e2e.qq')\" = 503 ]"
+else
+  skip "bench (from 0.4.0)"
+fi
+
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
 expect_eq "a wrong token is refused" "$RC" "1"

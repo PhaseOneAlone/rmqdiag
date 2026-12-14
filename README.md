@@ -48,6 +48,7 @@ The CLI talks to RabbitMQ only through the agents (the management API on the age
 | `GET /v1/info` | node name, host name, host addresses, available actions and tools, injected faults |
 | `GET /v1/snapshot?scope=all\|broker\|host\|metrics\|network\|view` | broker state (management API: overview, nodes, queues, connections, channels, consumers, federation links, listeners, feature flags), host state (`/proc`: CPU, iowait, load, memory, TCP sockets by state, kernel settings of the connections; the clock from the kernel; disk), the round trip time to the other nodes (`network`), the nodes the node sees running (`view`) and metrics (the `rabbitmq_prometheus` plugin: counters, gauges and rates over the last 30 seconds) |
 | `GET /v1/healthchecks?cert_days=N&port=P` | the RabbitMQ health checks of the node of the agent (alarms, listeners, virtual hosts, certificates, quorum and mirror safety) |
+| `GET /v1/raft?vhost=V&queue=Q` | the Raft state of named quorum queues on the node (commit latency and indexes, from the detailed view of the `rabbitmq_prometheus` plugin) |
 | `POST /v1/actions/NAME` | run an allowlisted action (`drain`, `revive`, `node-stop`, `net-partition`, ...) |
 | `POST /v1/actions/NAME/revert` | undo a fault |
 | `GET /v1/faults`, `DELETE /v1/faults` | list injected faults, remove all of them |
@@ -292,8 +293,9 @@ rmqdiag watch    --config rmqdiag.json --duration 30m         # record rates, ba
 | `trace message` | the head of a queue and the past of its messages: dead-lettering (`x-death`), shovels |
 | `trace probe` | publish marked probe messages and follow them: confirm time, returns, queues, consumers |
 | `federation` | federation links, policies without a link, the backlog of downstream clusters, shovels |
+| `bench` | load test: rising rates through test queues, the rate the cluster sustains and what limits it |
 | `scenario list` / `scenario run` | degradation scenarios |
-| `report --from file.json` | HTML report from a snapshot, a scenario run record, a recording or the JSON of a trace command |
+| `report --from file.json` | HTML report from a snapshot, a scenario run record, a recording, a bench or the JSON of a trace command |
 
 Exit codes: `0` — done, `1` — error, `2` — invalid arguments, `3` — findings at or above `--fail-on`. The management API statistics refresh about every 5 seconds, so a snapshot interval below `5s` brings no new data.
 
@@ -347,6 +349,15 @@ rmqdiag trace live --config rmqdiag.json --probe-addrs rmq-01:5672 --duration 30
 `rmqdiag federation` shows how the cluster exchanges messages with others: the federation links with their state and error, the exchanges and queues a federation policy applies to but that have no link (a misspelled upstream), the queues that downstream clusters drain here (their backlog), and the shovels with their state and the backlog of their source queue. More in [docs/trace.md](docs/trace.md#federation-and-shovels-federation).
 
 All of them write a self-contained HTML page with `--html FILE`: the route as a tree, the copies of each message in time order, the probes with their confirms.
+
+## Load test (`bench`)
+
+`rmqdiag bench` publishes and consumes test messages through queues of its own (`rmqdiag-bench-<id>-N`, deleted at the end) in steps of rising rate, and stops at the first step that fails: the publishers reach less than 90% of the rate, p99 of the confirms is above `--max-p99`, the consumers fall behind, or the broker refuses or blocks a publish. The result is the rate the cluster sustained and, for the step that failed, the likely limit: a resource alarm, the CPU of the machine that runs the bench, flow control, the CPU or the disk of a node, the Raft commit latency, the distribution buffer, the consumers, the window of confirms, or queues that cannot go faster. The broker side comes from the agents halfway through every step; without agents the bench measures from the client side only. Queue `k` is declared through host `k` of `--probe-addrs`, so the leaders spread over the nodes. Without `--execute` only the plan is shown.
+
+```bash
+rmqdiag bench --config rmqdiag.json --probe-addrs rmq-01:5672,rmq-02:5672,rmq-03:5672 \
+  --queues 3 --producers 9 --consumers 6 --rates 5000,20000,40000 --execute --html bench.html
+```
 
 ## The nodes among themselves (`links`)
 
