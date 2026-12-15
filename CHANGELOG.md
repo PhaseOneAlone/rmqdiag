@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.7.0 — unreleased
+## v0.7.0 — 2026-12-15
 
 - `rmqdiag layout`: the workload of the cluster on other numbers of nodes and replicas. The queues, connections and federation links of a snapshot are laid on 3, 5, 7 or 9 nodes (`--nodes`) with the members of each queue as now or `--replicas 3,5`, placed as RabbitMQ places them; for each layout: the copies of each message, how many nodes may stop, the share of the replicated queues that stop when one, two or three more stop (the mean over every set of nodes and the worst set) and whether the metadata loses its majority, the most one node carries (replicas, leaders, messages, writes per second, connections, federation links, classic upstream queues), and what follows. `--expect N`, `--khepri`, `--format json` (kind `layout`), `--html`, `report --from`.
 - `rmqdiag tolerance`: every set of k nodes (k up to the number at which Khepri would lose its majority): how many sets stop queues, the mean and the worst share, the worst set; for each node the federation links that restart on another node and the classic upstream queues that go down.
