@@ -288,6 +288,7 @@ rmqdiag watch    --config rmqdiag.json --duration 30m         # record rates, ba
 | `watch` | record the cluster over time (rates, backlog, connections, memory) to JSON and an HTML report with charts |
 | `health` | the RabbitMQ health checks on every node: alarms, listeners, virtual hosts, certificates, is it safe to stop the node |
 | `tolerance` | how many nodes may stop and what each node takes with it: queues that stop or lose their margin, queues without replicas, the metadata |
+| `layout` | the workload of the cluster on 3, 5, 7 or 9 nodes and other numbers of replicas: tolerance, what stops when more nodes stop, the load of a node, federation |
 | `apps` | applications and the broker: connections, publishers and consumers grouped by application, the queues and who reads them, the exchanges |
 | `links` | the nodes among themselves: round trip, traffic, partitions, distribution buffers |
 | `trace route` | where a message goes: exchanges, bindings, dead-lettering, shovels, federation, from the configuration |
@@ -315,10 +316,18 @@ A check is `ok`, `FAILED` (RabbitMQ says it does not pass, with the alarms, queu
 
 ## Fault tolerance (`tolerance`)
 
-`rmqdiag tolerance` reads the cluster and stops nothing. It says how many nodes, any of them, may stop now and with every node up, and for each node (and each host with several nodes) what its loss does: the connections that are closed, the quorum queues and streams that stop or are left without margin, the queues without replicas that become unavailable, the metadata (Khepri needs a majority of all the nodes). With agents it also shows how far the followers of quorum queues are behind. `--without` takes away several nodes at once, `--expect N` exits with `3` when fewer than `N` may stop.
+`rmqdiag tolerance` reads the cluster and stops nothing. It says how many nodes, any of them, may stop now and with every node up, and for each node (and each host with several nodes) what its loss does: the connections that are closed, the quorum queues and streams that stop or are left without margin, the queues without replicas that become unavailable, the metadata (Khepri needs a majority of all the nodes), the federation links that restart elsewhere and the classic upstream queues that go down. For any k nodes it goes through every set of k: how many sets stop queues, the mean and the worst share. With agents it also shows how far the followers of quorum queues are behind. `--without` takes away several nodes at once, `--expect N` exits with `3` when fewer than `N` may stop.
 
 ```bash
 rmqdiag tolerance --config rmqdiag.json --without rmq-02,rmq-03
+```
+
+## Cluster layouts (`layout`)
+
+`rmqdiag layout` lays the queues, connections and federation links of the cluster on other numbers of nodes (`--nodes 3,5,7,9`) and replicas (`--replicas 3,5`), as RabbitMQ places members, and compares the layouts: how many nodes may stop, the share of the queues that stop when more do, the most one node carries, and what it means for federation. It is a model: nothing is moved. `--expect N` names the tolerance wanted, `--khepri` counts the metadata as Khepri for a cluster that moves to 4.3.
+
+```bash
+rmqdiag layout --config rmqdiag.json --nodes 3,5,7,9 --replicas 3,5 --expect 2 --html layout.html
 ```
 
 ## Applications and the broker (`apps`)

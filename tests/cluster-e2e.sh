@@ -150,6 +150,48 @@ if [ "$phase" = up ]; then
     expect_eq "--expect 1 fails while a queue needs both of its members" "$RC" "3"
   fi
 
+  if version_ge 0.7.0; then
+    echo "== any set of nodes, federation and layouts"
+    expect_eq "every set of one and of two nodes is counted" "$(json_get "$work/tolerance.json" '[(a["stop"], a["sets"], a["counted"]) for a in d["if_any_stop"]]')" "[(1, 3, True), (2, 3, True)]"
+    expect_eq "any two nodes stop the queue of two members" "$(json_get "$work/tolerance.json" 'd["if_any_stop"][1]["sets_with_stop"]')" "3"
+    # A federated exchange that takes its messages from another virtual host of the same cluster.
+    fed_host="${urls[1]#http://}"
+    fed_host="${fed_host%:15672}"
+    api -X PUT -H 'content-type: application/json' "${urls[0]}/api/vhosts/rmqdiag-fedup" >/dev/null
+    api -X PUT -H 'content-type: application/json' -d '{"configure":".*","write":".*","read":".*"}' "${urls[0]}/api/permissions/rmqdiag-fedup/$rmq_user" >/dev/null
+    for vh in %2F rmqdiag-fedup; do
+      api -X PUT -H 'content-type: application/json' -d '{"type":"topic","durable":true}' "${urls[0]}/api/exchanges/$vh/rmqdiag-fed.x" >/dev/null
+    done
+    api -X PUT -H 'content-type: application/json' -d "{\"value\":{\"uri\":\"amqp://$rmq_user:$rmq_pass@$fed_host/rmqdiag-fedup\"}}" \
+      "${urls[0]}/api/parameters/federation-upstream/%2F/rmqdiag-self" >/dev/null
+    api -X PUT -H 'content-type: application/json' -d '{"pattern":"^rmqdiag-fed\\.","apply-to":"exchanges","definition":{"federation-upstream":"rmqdiag-self"}}' \
+      "${urls[0]}/api/policies/%2F/rmqdiag-fed" >/dev/null
+    fed_up=0
+    for _ in $(seq 1 30); do
+      if api "${urls[0]}/api/queues/rmqdiag-fedup" 2>/dev/null | grep -q '"federation: rmqdiag-fed.x'; then fed_up=1; break; fi
+      sleep 1
+    done
+    expect_eq "the federation link declares its upstream queue" "$fed_up" "1"
+    run_json "$bin/rmqdiag" tolerance "${agent_args[@]}" --format json
+    echo "$OUT" >"$work/tolerance-fed.json"
+    expect_eq "one node runs the link and one holds the upstream queue" "$(json_get "$work/tolerance-fed.json" 'sum(i["federation_links"] for i in d["if_one_stops"]), sum(i["upstream_drop_count"] for i in d["if_one_stops"])')" "(1, 1)"
+    expect_eq "the classic upstream queue is a finding" "$(json_get "$work/tolerance-fed.json" 'len([f for f in d["findings"] if f["rule_id"] == "federation-upstream-classic"])')" "1"
+    want_name="$(json_get "$work/tolerance-fed.json" 'int(d.get("cluster", "") in [n["name"] for n in d["nodes"]])')"
+    expect_eq "a cluster named after a node is a finding where it runs federation links" "$(json_get "$work/tolerance-fed.json" 'len([f for f in d["findings"] if f["rule_id"] == "cluster-name-default"])')" "$want_name"
+    run "$bin/rmqdiag" tolerance "${agent_args[@]}"
+    expect_contains "the table counts the links and the upstream queues of each node" "$OUT" "FEDERATION LINKS MOVE"
+    run_json "$bin/rmqdiag" layout "${agent_args[@]}" --nodes 3,5 --replicas 3 --format json
+    expect_eq "layout of the cluster exits with 0" "$RC" "0"
+    echo "$OUT" >"$work/layout.json"
+    expect_eq "the cluster as it is and two layouts" "$(json_get "$work/layout.json" '[(l["nodes"], l.get("now", False)) for l in d["layouts"]]')" "[(3, True), (3, False), (5, False)]"
+    expect_eq "the workload counts the link and the upstream queue" "$(json_get "$work/layout.json" 'd["workload"]["federation_links"], d["workload"]["upstream_queues_classic"]')" "(1, 1)"
+    expect_eq "three replicas on five nodes let any one stop" "$(json_get "$work/layout.json" 'd["layouts"][2]["may_stop"], d["layouts"][2]["copies"]')" "(1, 3)"
+    api -X DELETE "${urls[0]}/api/policies/%2F/rmqdiag-fed" >/dev/null
+    api -X DELETE "${urls[0]}/api/parameters/federation-upstream/%2F/rmqdiag-self" >/dev/null
+    api -X DELETE "${urls[0]}/api/exchanges/%2F/rmqdiag-fed.x" >/dev/null
+    api -X DELETE "${urls[0]}/api/vhosts/rmqdiag-fedup" >/dev/null
+  fi
+
   run_json "$bin/rmqdiag" health "${agent_args[@]}" --format json
   expect_eq "health exits with 3 when a node cannot be stopped safely" "$RC" "3"
   echo "$OUT" >"$work/health.json"

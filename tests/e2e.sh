@@ -802,6 +802,25 @@ else
   skip "tolerance (from 0.6.0)"
 fi
 
+echo "== layouts"
+if version_ge 0.7.0; then
+  expect_eq "one node has no set of nodes to count" "$(json_get "$work/tolerance.json" 'd["if_any_stop"]')" "[]"
+  run "$bin/rmqdiag" layout --agent "$URL_ro"
+  expect_eq "layout of one node exits with 0" "$RC" "0"
+  expect_contains "it starts from the node as it is" "$OUT" "LAYOUTS of the workload of 1 node"
+  "$bin/rmqdiag" layout --from "$work/snap.json" --nodes 3,5 --replicas 3 --format json --html "$work/layout.html" >"$work/layout.json" 2>/dev/null
+  expect_eq "the JSON names its kind and has the node as it is and two layouts" "$(json_get "$work/layout.json" 'd["kind"], [(l["nodes"], l.get("now", False)) for l in d["layouts"]]')" "('layout', [(1, True), (3, False), (5, False)])"
+  expect_eq "the metadata is counted as the broker keeps it" "$(json_get "$work/layout.json" 'd["metadata"]')" "$store"
+  expect_eq "--khepri counts it as Khepri" "$("$bin/rmqdiag" layout --from "$work/snap.json" --khepri --format json 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["metadata"])')" "khepri"
+  run "$bin/rmqdiag" layout --from "$work/snap.json" --nodes 0
+  expect_eq "a number of nodes out of range is a usage error" "$RC" "2"
+  check "the page is one file without scripts" bash -c "grep -q 'The most on one node' '$work/layout.html' && ! grep -qi '<script' '$work/layout.html'"
+  run "$bin/rmqdiag" report --from "$work/layout.json" --html "$work/layout-again.html"
+  check "report --from takes the JSON of layout" grep -q 'The most on one node' "$work/layout-again.html"
+else
+  skip "layout (from 0.7.0)"
+fi
+
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
 expect_eq "a wrong token is refused" "$RC" "1"

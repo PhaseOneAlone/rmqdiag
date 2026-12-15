@@ -43,11 +43,11 @@ for n in "${nodes[@]}"; do
     -e RABBITMQ_DEFAULT_USER="$user" -e RABBITMQ_DEFAULT_PASS="$pass" "$image" >/dev/null || exit 2
 done
 # The image writes the Erlang cookie from the environment, and now and then a node stops at the first start
-# because it cannot read it: starting it again works.
+# because it cannot read it: starting it again works. A ping answers before the app is up, so wait for the app.
 for n in "${nodes[@]}"; do
   up=0
   for _ in $(seq 1 60); do
-    if docker exec "$n" rabbitmq-diagnostics -q ping >/dev/null 2>&1; then up=1; break; fi
+    if docker exec "$n" rabbitmq-diagnostics -q check_running >/dev/null 2>&1; then up=1; break; fi
     [ "$(docker inspect -f '{{.State.Running}}' "$n")" = true ] || docker start "$n" >/dev/null
     sleep 3
   done
@@ -59,6 +59,10 @@ for n in "${nodes[@]:1}"; do
   docker exec "$n" rabbitmqctl start_app >/dev/null || exit 2
 done
 docker exec "${nodes[0]}" rabbitmqctl cluster_status | grep -A5 'Running Nodes'
+# Federation between two virtual hosts of the cluster is part of the checks.
+for n in "${nodes[@]}"; do
+  docker exec "$n" rabbitmq-plugins enable rabbitmq_federation rabbitmq_federation_management >/dev/null 2>&1 || { echo "could not enable federation on $n" >&2; exit 2; }
+done
 
 docker run -d --name "$runner" --network "$net" -v "$here:/tests:ro" -v "$bins:/bin-dir:ro" \
   -e RMQ_USER="$user" -e RMQ_PASSWORD="$pass" \
