@@ -134,6 +134,22 @@ if [ "$phase" = up ]; then
   member_b="${members##* }"
   outsider="$(api "${urls[0]}/api/nodes" | python3 -I -c 'import json,sys; m = sys.argv[1].split(); print([n["name"] for n in json.load(sys.stdin) if n["name"] not in m][0])' "$members")"
 
+  if version_ge 0.6.0; then
+    run_json "$bin/rmqdiag" tolerance "${agent_args[@]}" --format json
+    expect_eq "tolerance of a healthy cluster exits with 0" "$RC" "0"
+    echo "$OUT" >"$work/tolerance.json"
+    expect_eq "no node may stop: the queue has two members and needs both" "$(json_get "$work/tolerance.json" 'd["may_stop"], "/:rmqdiag-pair" in d["limits"]')" "(0, True)"
+    # stops_of NODE: what stops with the node
+    stops_of() { json_get "$work/tolerance.json" '[i["stop"] for i in d["if_one_stops"] if i["nodes"] == ["'"$1"'"]][0]'; }
+    expect_eq "a member takes the queue with it" "$(stops_of "$member_a")" "['/:rmqdiag-pair']"
+    expect_eq "the node without a replica takes nothing" "$(stops_of "$outsider")" "[]"
+    check "the agents read the Raft state of the queue" test "$(json_get "$work/tolerance.json" '(d.get("lag") or {}).get("read", 0)')" -ge 1
+    run "$bin/rmqdiag" tolerance "${agent_args[@]}" --without "$member_a,$outsider"
+    expect_contains "--without counts the queue among what stops" "$(grep '^Replicated queues that stop:' <<<"$OUT")" "/:rmqdiag-pair"
+    run "$bin/rmqdiag" tolerance "${agent_args[@]}" --expect 1
+    expect_eq "--expect 1 fails while a queue needs both of its members" "$RC" "3"
+  fi
+
   run_json "$bin/rmqdiag" health "${agent_args[@]}" --format json
   expect_eq "health exits with 3 when a node cannot be stopped safely" "$RC" "3"
   echo "$OUT" >"$work/health.json"
@@ -170,6 +186,10 @@ if [ "$phase" = up ]; then
   expect_eq "with no queue that depends on two nodes the cluster is healthy again" "$RC" "0"
   run "$bin/rmqdiag" scenario run node-stop "${agent_args[@]}" --node "$member_a"
   expect_eq "and node-stop passes the dry run on the former member" "$RC" "0"
+  if version_ge 0.6.0; then
+    run "$bin/rmqdiag" tolerance "${agent_args[@]}" --expect 1
+    expect_eq "without the queue any node may stop again" "$RC" "0"
+  fi
 
   if version_ge 0.5.0; then
     echo "== the cost of replicas"
@@ -267,6 +287,20 @@ else
   survivor="$(json_get "$work/health.json" '[n["node"] for n in d if n.get("checks")][0]')"
   run "$bin/rmqdiag" scenario run node-stop "${agent_args[@]}" --node "$survivor"
   expect_eq "node-stop of a survivor is refused" "$RC" "1"
+
+  if version_ge 0.6.0; then
+    echo "== fault tolerance with a node down"
+    run_json "$bin/rmqdiag" tolerance "${agent_args[@]}" --format json
+    expect_eq "tolerance does not fail because a node is down" "$RC" "0"
+    echo "$OUT" >"$work/tolerance-down.json"
+    expect_eq "the queue keeps two of its three members and may lose none" "$(json_get "$work/tolerance-down.json" '[(len(q["up"]), len(q["members"]), q["may_stop"]) for q in d["queues"] if q["name"] == "rmqdiag-trio"][0]')" "(2, 3, 0)"
+    expect_eq "the stopped node is said to be stopped" "$(json_get "$work/tolerance-down.json" '[i.get("already_stopped", False) for i in d["if_one_stops"] if i["nodes"] == ["'"$stopped"'"]][0]')" "True"
+    expect_eq "a survivor takes the queue with it" "$(json_get "$work/tolerance-down.json" '"/:rmqdiag-trio" in [i["stop"] for i in d["if_one_stops"] if i["nodes"] == ["'"$survivor"'"]][0]')" "True"
+    expect_eq "the finding says the queue has no margin" "$(json_get "$work/tolerance-down.json" 'len([f for f in d["findings"] if f["rule_id"] == "queue-no-margin"])')" "1"
+    want_meta=0
+    [ "$(json_get "$work/tolerance-down.json" 'd["metadata"]["store"]')" = khepri ] && want_meta=1
+    expect_eq "the metadata has no margin where it is in Khepri" "$(json_get "$work/tolerance-down.json" 'len([f for f in d["findings"] if f["rule_id"] == "metadata-majority"])')" "$want_meta"
+  fi
 fi
 
 finish

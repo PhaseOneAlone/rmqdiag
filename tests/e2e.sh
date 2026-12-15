@@ -781,6 +781,27 @@ else
   skip "bench --replicas (from 0.5.0)"
 fi
 
+echo "== fault tolerance"
+if version_ge 0.6.0; then
+  run "$bin/rmqdiag" tolerance --agent "$URL_ro"
+  expect_eq "tolerance of one node exits with 0" "$RC" "0"
+  expect_contains "it counts the node" "$OUT" "FAULT TOLERANCE: 1 node, 1 running"
+  run "$bin/rmqdiag" tolerance --from "$work/snap.json" --without rabbit@nowhere
+  expect_eq "a node that is not in the cluster is a usage error" "$RC" "2"
+  "$bin/rmqdiag" tolerance --from "$work/snap.json" --format json --html "$work/tolerance.html" >"$work/tolerance.json" 2>/dev/null
+  expect_eq "the JSON names its kind, the node and what its loss does" "$(json_get "$work/tolerance.json" 'd["kind"], len(d["nodes"]), len(d["if_one_stops"])')" "('tolerance', 1, 1)"
+  khepri="$(json_get "$work/snap.json" 'any(f["name"] == "khepri_db" and f["state"] == "enabled" for f in d.get("feature_flags") or []) or tuple(int(x) for x in d["cluster"]["rabbitmq_version"].split(".")[:2]) >= (4, 3)')"
+  if [ "$khepri" = True ]; then store=khepri; want_rc=3; else store=mnesia; want_rc=0; fi
+  expect_eq "the metadata store is the one the broker uses" "$(json_get "$work/tolerance.json" 'd["metadata"]["store"]')" "$store"
+  run "$bin/rmqdiag" tolerance --from "$work/snap.json" --expect 1
+  expect_eq "--expect 1 fails on one node only where the metadata needs a majority" "$RC" "$want_rc"
+  check "the page is one file without scripts" bash -c "grep -q 'If one node stops' '$work/tolerance.html' && ! grep -qi '<script' '$work/tolerance.html'"
+  run "$bin/rmqdiag" report --from "$work/tolerance.json" --html "$work/tolerance-again.html"
+  check "report --from takes the JSON of tolerance" grep -q 'If one node stops' "$work/tolerance-again.html"
+else
+  skip "tolerance (from 0.6.0)"
+fi
+
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
 expect_eq "a wrong token is refused" "$RC" "1"
