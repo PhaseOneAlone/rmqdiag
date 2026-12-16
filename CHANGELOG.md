@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.7.1 — unreleased
+
+- `federation-orphan-queue` no longer advises deleting the queue outright: the upstream cannot tell a queue left by a link that moved from the queue of another downstream cluster that is down, and a queue left by a link may hold messages the link had not confirmed. The finding names both cases and what to check; a queue named after a cluster (not a node) is the queue of that cluster.
+- `federation-upstream-classic`: publishers with confirms get a nack while the node of the queue is down, even when other queues of the exchange took the message; `queue-type` needs 3.13.1, and what is published while it changes can be lost.
+- `cluster-name-default` also names `cluster_name` in rabbitmq.conf; `nodes-without-replicas` names `rabbitmq-streams add_replica` and that continuous membership reconciliation is off by default.
+- `layout` says how it places members: evenly, as RabbitMQ does below 1000 queues. The mean share does not depend on the placement; the worst set does.
+
 ## v0.7.0 — 2026-12-15
 
 - `rmqdiag layout`: the workload of the cluster on other numbers of nodes and replicas. The queues, connections and federation links of a snapshot are laid on 3, 5, 7 or 9 nodes (`--nodes`) with the members of each queue as now or `--replicas 3,5`, placed as RabbitMQ places them; for each layout: the copies of each message, how many nodes may stop, the share of the replicated queues that stop when one, two or three more stop (the mean over every set of nodes and the worst set) and whether the metadata loses its majority, the most one node carries (replicas, leaders, messages, writes per second, connections, federation links, classic upstream queues), and what follows. `--expect N`, `--khepri`, `--format json` (kind `layout`), `--html`, `report --from`.

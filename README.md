@@ -324,7 +324,7 @@ rmqdiag tolerance --config rmqdiag.json --without rmq-02,rmq-03
 
 ## Cluster layouts (`layout`)
 
-`rmqdiag layout` lays the queues, connections and federation links of the cluster on other numbers of nodes (`--nodes 3,5,7,9`) and replicas (`--replicas 3,5`), as RabbitMQ places members, and compares the layouts: how many nodes may stop, the share of the queues that stop when more do, the most one node carries, and what it means for federation. It is a model: nothing is moved. `--expect N` names the tolerance wanted, `--khepri` counts the metadata as Khepri for a cluster that moves to 4.3.
+`rmqdiag layout` lays the queues, connections and federation links of the cluster on other numbers of nodes (`--nodes 3,5,7,9`) and replicas (`--replicas 3,5`), with the members placed evenly, and compares the layouts: how many nodes may stop, the share of the queues that stop when more do, the most one node carries, and what it means for federation. It is a model: nothing is moved. `--expect N` names the tolerance wanted, `--khepri` counts the metadata as Khepri for a cluster that moves to 4.3.
 
 ```bash
 rmqdiag layout --config rmqdiag.json --nodes 3,5,7,9 --replicas 3,5 --expect 2 --html layout.html
