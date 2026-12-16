@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.7.1 — unreleased
+## v0.7.1 — 2026-12-16
 
 - `federation-orphan-queue` no longer advises deleting the queue outright: the upstream cannot tell a queue left by a link that moved from the queue of another downstream cluster that is down, and a queue left by a link may hold messages the link had not confirmed. The finding names both cases and what to check; a queue named after a cluster (not a node) is the queue of that cluster.
 - `federation-upstream-classic`: publishers with confirms get a nack while the node of the queue is down, even when other queues of the exchange took the message; `queue-type` needs 3.13.1, and what is published while it changes can be lost.
