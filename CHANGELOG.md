@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.7.2 — unreleased
+
+- The agent undoes a fault action that stops with an error halfway (a tool missing for a later step, a request that ran out of time) right away, as it did for one whose command failed; before, the steps already applied stayed with no time limit to remove them.
+- `trace live`: when an agent does not answer the request to turn the firehose on (a dropped connection, Ctrl+C), rmqdiag asks it to turn it off all the same instead of leaving it on until the agent's time limit.
+- `leader-skew` counts only the leaders on running nodes that are not being drained: leaders still listed on a stopped node raised the average and could hide the skew.
+- Metrics of the `rabbitmq_prometheus` plugin: a response over 32 MiB is an error; before, it was cut and parsed into wrong or missing numbers.
+- The AMQP client of the probe, `bench` and `trace` is `github.com/rabbitmq/amqp091-go` v1.17.0; `github.com/streadway/amqp` is archived. Automatic reconnection stays off.
+
 ## v0.7.1 — 2026-12-16
 
 - `federation-orphan-queue` no longer advises deleting the queue outright: the upstream cannot tell a queue left by a link that moved from the queue of another downstream cluster that is down, and a queue left by a link may hold messages the link had not confirmed. The finding names both cases and what to check; a queue named after a cluster (not a node) is the queue of that cluster.

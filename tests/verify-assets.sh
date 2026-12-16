@@ -97,10 +97,13 @@ sys.exit(1 if failures else 0)
 PY
 if [ $? -ne 0 ]; then FAILED=$((FAILED + 1)); fi
 
+# The AMQP client up to v0.7.1 was github.com/streadway/amqp.
+amqp_dep="github.com/rabbitmq/amqp091-go"
+case "$ver" in 0.[0-6].* | 0.7.0 | 0.7.1) amqp_dep="github.com/streadway/amqp" ;; esac
 for p in linux_amd64 linux_arm64; do
   if command -v go >/dev/null 2>&1; then
     deps="$(go version -m "$work/$p/rmqdiag_${ver}_${p}/rmqdiag" 2>/dev/null | awk '$1=="dep"{print $2}' | sort | tr '\n' ' ')"
-    expect_eq "$p: the only dependency is github.com/streadway/amqp" "$deps" "github.com/streadway/amqp "
+    expect_eq "$p: the only dependency is $amqp_dep" "$deps" "$amqp_dep "
   fi
 done
 
