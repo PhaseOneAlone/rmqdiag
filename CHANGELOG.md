@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.7.2 — 2026-12-16
+## v0.7.2 — 2026-12-17
 
 - The agent undoes a fault action that stops with an error halfway (a tool missing for a later step, a request that ran out of time) right away, as it did for one whose command failed; before, the steps already applied stayed with no time limit to remove them.
 - `trace live`: when an agent does not answer the request to turn the firehose on (a dropped connection, Ctrl+C), rmqdiag asks it to turn it off all the same instead of leaving it on until the agent's time limit.
