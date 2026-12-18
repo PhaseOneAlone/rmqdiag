@@ -74,7 +74,7 @@ if [ "$phase" = up ]; then
   run "$bin/rmqdiag" status "${agent_args[@]}"
   expect_contains "status shows the links" "$OUT" "RTT MIN/MEDIAN/MAX"
   run_json "$bin/rmqdiag" analyze "${agent_args[@]}" --format json
-  if contains "$OUT" node-link; then fail "a healthy network has no link findings"; else pass "a healthy network has no link findings"; fi
+  expect_eq "a healthy network has no link findings" "$(python3 -I -c 'import json,sys; print([f["rule_id"] for f in json.loads(sys.argv[1]) if f["rule_id"].startswith("node-link")])' "$OUT")" "[]"
 
   echo "== the nodes among themselves"
   # A quorum queue replicates to the other nodes: publishing to it puts traffic on the links between them,
@@ -98,7 +98,7 @@ if [ "$phase" = up ]; then
   check "the Erlang VM of every node reports its links as up" test "$(json_get "$work/links.json" 'all(l.get("dist") and l["dist"]["state"] == 3 for l in d["report"]["links"])')" = True
   check "no node reports a partition" test "$(json_get "$work/links.json" 'all(not l.get("partition") for l in d["report"]["links"])')" = True
   check "the nodes agree on net_ticktime" test "$(json_get "$work/links.json" 'len({n["net_ticktime"] for n in d["report"]["nodes"]}) == 1')" = True
-  expect_eq "a healthy cluster has no finding about its links" "$(json_get "$work/links.json" 'len(d["findings"])')" "0"
+  expect_eq "a healthy cluster has no finding about its links" "$(json_get "$work/links.json" '[(f["rule_id"], f["subject"]) for f in d["findings"]]')" "[]"
   run "$bin/rmqdiag" links "${agent_args[@]}" --html "$work/links.html"
   check "the page of the links is written" grep -q 'Links between the nodes' "$work/links.html"
 
@@ -148,6 +148,18 @@ if [ "$phase" = up ]; then
     expect_contains "--without counts the queue among what stops" "$(grep '^Replicated queues that stop:' <<<"$OUT")" "/:rmqdiag-pair"
     run "$bin/rmqdiag" tolerance "${agent_args[@]}" --expect 1
     expect_eq "--expect 1 fails while a queue needs both of its members" "$RC" "3"
+  fi
+
+  if version_ge 0.8.0; then
+    echo "== the Erlang VM and the metadata store"
+    run_json "$bin/rmqdiag" runtime "${agent_args[@]}" --format json
+    expect_eq "runtime exits with 0" "$RC" "0"
+    echo "$OUT" >"$work/runtime.json"
+    check "every node reports its schedulers" test "$(json_get "$work/runtime.json" 'len(d["report"]["nodes"]) == 3 and all(n.get("schedulers_online", 0) >= 1 for n in d["report"]["nodes"])')" = True
+    if [ "$(json_get "$work/runtime.json" 'd["report"]["metadata_store"]')" = khepri ]; then
+      expect_eq "the three Khepri members share one term" "$(json_get "$work/runtime.json" 'len({n["metadata_raft"]["term"] for n in d["report"]["nodes"]})')" "1"
+    fi
+    expect_eq "no member of the metadata store is behind" "$(json_get "$work/runtime.json" '[f["subject"] for f in d["findings"] if f["rule_id"] == "metadata-raft-behind"]')" "[]"
   fi
 
   if version_ge 0.7.0; then

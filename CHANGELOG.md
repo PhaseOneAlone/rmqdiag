@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.8.0 — unreleased
+
+- `rmqdiag runtime`: the Erlang VM of every node and the metadata store. It shows the schedulers against the CPUs the node may use (the cgroup quota and the affinity), the emulator flags of `beam.smp` (busy waiting, binding, `+zdbbl`), the process limit and `net_ticktime`. For Khepri it shows the Raft member of every node: term, commit and applied index, how far it is behind, the elections it started. `--format json`, `--html`. The agent reads the command line and the cgroup of the node's `beam.smp` when it runs beside the node (in a container: in the container of the node).
+- New findings: `runtime-schedulers` (more schedulers than CPUs, a fractional quota rounded down, or few schedulers on many CPUs), `runtime-defaults-lost` (`RABBITMQ_SERVER_ERL_ARGS` replaced the flags RabbitMQ sets: `+P`, `+t`, `+zdbbl`, `+sbwt`), `runtime-binding-shared` (nodes on one machine, by the boot id of the kernel the agent reports, bind their schedulers to the same cores), `runtime-busy-wait`, `runtime-dist-buffer` (`+zdbbl` below 128000 KB), `runtime-flags-differ`, `metadata-raft-behind` (a Khepri member on an older term, far behind the commit index or on an older machine version) and `metadata-elections`.
+- `dist-buffer` measures the bytes waiting to be sent against the node's own `+zdbbl` when an agent reads it, not against the 128 MB default.
+- The metadata store decides the advice on partitions, not the version. With Khepri (4.0-4.2 with the `khepri_db` feature flag, the default for new 4.2 clusters) a node ignores `nodedown` and no partition handling strategy acts, as on 4.3. A 4.2 node on Mnesia exports the Raft metrics of an idle Khepri too, so they do not tell the store.
+- The advice for a publish stall of about `net_ticktime` says why: a confirm in flight to a node that is cut off comes only when the other nodes declare it down (64 s at the default 60 on 3.13-4.4, while new publishes to a quorum queue resume in about 10 s). The advice on a partition that persists with Mnesia adds that, without a strategy, the cut-off node goes on alone and queue declarations wait on every node until then.
+- Release checks run on RabbitMQ 4.4 too.
+
 ## v0.7.2 — 2026-12-17
 
 - The agent undoes a fault action that stops with an error halfway (a tool missing for a later step, a request that ran out of time) right away, as it did for one whose command failed; before, the steps already applied stayed with no time limit to remove them.

@@ -7,7 +7,7 @@ The tool checks how a RabbitMQ cluster works and how applications use it, runs d
 
 The architecture, the life of a scenario and the safety model are described in [How it works](#how-it-works); every scenario has its own sequence diagram in [docs/scenarios.md](docs/scenarios.md).
 
-Tested on RabbitMQ 4.3, 4.2 (quorum queues) and 3.13 (mirrored classic queues), three-node clusters. Not tested in Kubernetes: the management API endpoints are the same, but `drain`/`revive` must run where `rabbitmq-upgrade` is available.
+Tested on RabbitMQ 4.4, 4.3, 4.2 (quorum queues) and 3.13 (mirrored classic queues), three-node clusters. Not tested in Kubernetes: the management API endpoints are the same, but `drain`/`revive` must run where `rabbitmq-upgrade` is available.
 
 ## How it works
 
@@ -291,6 +291,7 @@ rmqdiag watch    --config rmqdiag.json --duration 30m         # record rates, ba
 | `layout` | the workload of the cluster on 3, 5, 7 or 9 nodes and other numbers of replicas: tolerance, what stops when more nodes stop, the load of a node, federation |
 | `apps` | applications and the broker: connections, publishers and consumers grouped by application, the queues and who reads them, the exchanges |
 | `links` | the nodes among themselves: round trip, traffic, partitions, distribution buffers |
+| `runtime` | the Erlang VM of every node and the metadata store: schedulers against the CPU quota, emulator flags, Khepri |
 | `trace route` | where a message goes: exchanges, bindings, dead-lettering, shovels, federation, from the configuration |
 | `trace live` | real messages through the firehose: published where, routed to which queues, delivered to whom |
 | `trace message` | the head of a queue and the past of its messages: dead-lettering (`x-death`), shovels |
@@ -324,7 +325,7 @@ rmqdiag tolerance --config rmqdiag.json --without rmq-02,rmq-03
 
 ## Cluster layouts (`layout`)
 
-`rmqdiag layout` lays the queues, connections and federation links of the cluster on other numbers of nodes (`--nodes 3,5,7,9`) and replicas (`--replicas 3,5`), with the members placed evenly, and compares the layouts: how many nodes may stop, the share of the queues that stop when more do, the most one node carries, and what it means for federation. It is a model: nothing is moved. `--expect N` names the tolerance wanted, `--khepri` counts the metadata as Khepri for a cluster that moves to 4.3.
+`rmqdiag layout` lays the queues, connections and federation links of the cluster on other numbers of nodes (`--nodes 3,5,7,9`) and replicas (`--replicas 3,5`), with the members placed evenly, and compares the layouts: how many nodes may stop, the share of the queues that stop when more do, the most one node carries, and what it means for federation. It is a model: nothing is moved. `--expect N` names the tolerance wanted, `--khepri` counts the metadata as Khepri for a cluster that moves to it.
 
 ```bash
 rmqdiag layout --config rmqdiag.json --nodes 3,5,7,9 --replicas 3,5 --expect 2 --html layout.html
@@ -387,6 +388,19 @@ rmqdiag bench --config rmqdiag.json --probe-addrs rmq-01:5672,rmq-02:5672,rmq-03
 ```bash
 rmqdiag links --config rmqdiag.json
 rmqdiag links --config rmqdiag.json --html links.html
+```
+
+## The Erlang VM and the metadata store (`runtime`)
+
+`rmqdiag runtime` shows how the Erlang VM of every node is set up: the schedulers against the CPUs the node may use (the CPU quota of its cgroup and its affinity), the emulator flags of the `beam.smp` process (busy waiting, scheduler binding, the inter-node buffer `+zdbbl`), the process limit and `net_ticktime`. It also shows the metadata store: Khepri (always from 4.3, on 4.0-4.2 with the `khepri_db` feature flag) or Mnesia, and for Khepri the Raft member of every node (term, commit and applied index, how far it is behind, the elections it started). The schedulers and Khepri need the `rabbitmq_prometheus` plugin. The flags, the quota and the affinity need an agent on the host of the node; in containers, the agent runs in the container of the node.
+
+The findings are `runtime-schedulers`, `runtime-defaults-lost`, `runtime-binding-shared`, `runtime-busy-wait`, `runtime-dist-buffer`, `runtime-flags-differ`, `metadata-raft-behind` and `metadata-elections`. Without `+S` the Erlang VM takes the CPU quota it finds when the node starts and rounds it down (1.5 CPUs give one scheduler). It does not follow a quota changed later. `RABBITMQ_SERVER_ERL_ARGS` replaces the flags RabbitMQ sets itself, while `RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS` adds to them. Nodes in containers on one machine all bind their schedulers to the same cores; the agent tells such nodes by the boot id of the kernel.
+
+On a 3-node RabbitMQ 4.4 cluster in docker (3 nodes on 4 CPUs), the emulator flags moved the throughput of quorum queues by no more than the noise between runs; what mattered was the number of schedulers (one per node gave a third of the rate). Without binding the nodes used about 8% less CPU, and busy waiting used 5-13% more for no gain. A lower `net_ticktime` shortened only the wait for a confirm in flight to a node that was cut off (64 s at 60, 16 s at 15); new publishes and queue declarations resumed in about 10 s either way.
+
+```bash
+rmqdiag runtime --config rmqdiag.json
+rmqdiag runtime --config rmqdiag.json --html runtime.html
 ```
 
 ## Recording over time (`watch`)
@@ -470,7 +484,7 @@ The probe `--probe-addrs amqp://rmq-01:5672,rmq-02:5672/vhost` (user and passwor
 
 ## What the analyzer checks
 
-Node down; memory and disk alarms and approaching them; network partitions (on RabbitMQ 4.3, where no node reports them, from what each node sees running); file descriptors, sockets and Erlang processes; slow fsync; node in drain; a queue that is not running, has no consumers, has a backlog or a large unacked count; blocked publishing connections; quorum queue leader skew; federation not `running`; host disk, iowait, load and memory; incomplete data collection. With the `rabbitmq_prometheus` plugin also: messages published to an exchange with no matching queue, a large share of redeliveries, a high rate of new connections, a short or mismatched `net_ticktime`. From the hosts: sockets in `TIME_WAIT` that use up the ephemeral ports, many in `CLOSE_WAIT`, connections dropped because the accept queue was full, a low `net.core.somaxconn` or the default listener backlog on a busy node, retransmitted segments, a keepalive option with kernel timers of hours, a clock that is not synchronised; and the round trip time and the lost connections between the nodes. From the applications: consumers that acknowledge with no prefetch limit. Between the nodes: bytes piling up in the distribution buffer and a distribution link that is not up. From the management API also: connections without a heartbeat or with one shorter than 5 seconds, connections with many channels, connections throttled by flow control; queues that keep redelivering messages, are read with `basic.get` or whose consumers are the bottleneck (consumer capacity); where the memory of a node goes, by category, once it is above half of the limit; RabbitMQ or Erlang versions that differ between the nodes; stable feature flags that are off and experimental ones that are on; deprecated features in use (RabbitMQ 3.13 detects fewer of them than 4.x does). The thresholds are heuristics: tune them to the load of the cluster.
+Node down; memory and disk alarms and approaching them; network partitions (with Khepri, where no node reports them, from what each node sees running); file descriptors, sockets and Erlang processes; slow fsync; node in drain; a queue that is not running, has no consumers, has a backlog or a large unacked count; blocked publishing connections; quorum queue leader skew; federation not `running`; host disk, iowait, load and memory; incomplete data collection. With the `rabbitmq_prometheus` plugin also: messages published to an exchange with no matching queue, a large share of redeliveries, a high rate of new connections, a short or mismatched `net_ticktime`. From the hosts: sockets in `TIME_WAIT` that use up the ephemeral ports, many in `CLOSE_WAIT`, connections dropped because the accept queue was full, a low `net.core.somaxconn` or the default listener backlog on a busy node, retransmitted segments, a keepalive option with kernel timers of hours, a clock that is not synchronised; and the round trip time and the lost connections between the nodes. From the applications: consumers that acknowledge with no prefetch limit. Between the nodes: bytes piling up in the distribution buffer and a distribution link that is not up. From the management API also: connections without a heartbeat or with one shorter than 5 seconds, connections with many channels, connections throttled by flow control; queues that keep redelivering messages, are read with `basic.get` or whose consumers are the bottleneck (consumer capacity); where the memory of a node goes, by category, once it is above half of the limit; RabbitMQ or Erlang versions that differ between the nodes; schedulers above the CPU quota or a quota rounded down, emulator flags that lost the RabbitMQ defaults, busy waiting or differ between the nodes, a Khepri member that is behind and metadata leader elections; stable feature flags that are off and experimental ones that are on; deprecated features in use (RabbitMQ 3.13 detects fewer of them than 4.x does). The thresholds are heuristics: tune them to the load of the cluster.
 
 ## Verifying a release
 

@@ -821,6 +821,43 @@ else
   skip "layout (from 0.7.0)"
 fi
 
+echo "== the Erlang VM and the metadata store"
+if version_ge 0.8.0; then
+  khepri="$(json_get "$work/snap.json" 'any(f["name"] == "khepri_db" and f["state"] == "enabled" for f in d.get("feature_flags") or []) or tuple(int(x) for x in d["cluster"]["rabbitmq_version"].split(".")[:2]) >= (4, 3)')"
+  if [ "$khepri" = True ]; then store=khepri; else store=mnesia; fi
+  "$bin/rmqdiag" runtime --agent "$URL_ro" --format json >"$work/runtime.json" 2>/dev/null
+  expect_eq "runtime exits with 0" "$?" "0"
+  expect_eq "it names the store the broker uses" "$(json_get "$work/runtime.json" 'd["report"]["metadata_store"]')" "$store"
+  check "the schedulers come from the metrics" test "$(json_get "$work/runtime.json" '0 < d["report"]["nodes"][0]["schedulers_online"] <= d["report"]["nodes"][0]["schedulers"]')" = True
+  expect_eq "an agent in another container sees no Erlang VM" "$(json_get "$work/runtime.json" '"vm" in d["report"]["nodes"][0]')" "False"
+  if [ "$store" = khepri ]; then
+    check "the Khepri member of the node has a term and applies what it commits" test \
+      "$(json_get "$work/runtime.json" 'd["report"]["nodes"][0]["metadata_raft"]["term"] >= 1 and d["report"]["nodes"][0].get("metadata_lag", 0) == 0')" = True
+  else
+    expect_eq "on Mnesia the idle Khepri is not reported" "$(json_get "$work/runtime.json" '"metadata_raft" in d["report"]["nodes"][0]')" "False"
+  fi
+  # The flags of a node whose RABBITMQ_SERVER_ERL_ARGS replaced the defaults, under a quota of one CPU.
+  python3 -I - "$work/snap.json" "$work/runtime-patched.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+a = d["nodes"][0]["name"]
+d["hosts"] = [{"hostname": "h", "node": a, "cpus": 4, "beam": {"pid": 1, "cpu_quota": 1, "cpus_allowed": 4,
+    "flags": [{"name": "+S", "value": "4:4"}, {"name": "+sbwt", "value": "medium"}]}}]
+d["metrics"] = [{"node": a, "scraped_at": "2026-01-01T00:00:00Z", "counters": {"x": 1},
+    "gauges": {"vm_schedulers": 4, "vm_schedulers_online": 4, "vm_logical_processors_available": 4}}]
+json.dump(d, open(sys.argv[2], "w"))
+PY
+  run "$bin/rmqdiag" runtime --from "$work/runtime-patched.json" --html "$work/runtime.html"
+  expect_eq "runtime reads a saved snapshot" "$RC" "0"
+  expect_contains "it shows the flags of the process" "$OUT" "+S 4:4 +sbwt medium"
+  expect_contains "the lost defaults are a finding" "$OUT" "The Erlang VM runs without the RabbitMQ defaults"
+  expect_contains "schedulers above the quota are a finding" "$OUT" "More Erlang schedulers than CPUs"
+  expect_contains "busy waiting is a finding" "$OUT" "Erlang schedulers spin while idle"
+  check "the page has the VM and the store and no scripts" bash -c "grep -q 'Emulator flags' '$work/runtime.html' && grep -q 'Metadata store' '$work/runtime.html' && ! grep -qi '<script' '$work/runtime.html'"
+else
+  skip "runtime (from 0.8.0)"
+fi
+
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
 expect_eq "a wrong token is refused" "$RC" "1"

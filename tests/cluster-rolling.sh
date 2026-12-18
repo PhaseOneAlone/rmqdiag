@@ -47,6 +47,16 @@ leader_nodes() {
   api "${urls[0]}/api/queues/%2F" | python3 -I -c 'import json,sys; print(len({q["node"] for q in json.load(sys.stdin) if q["name"].startswith("rmqdiag-roll-")}))'
 }
 
+if version_ge 0.8.0; then
+  echo "== the Erlang VM beside each node"
+  "$bin/rmqdiag" runtime "${agent_args[@]}" --format json >"$work/runtime.json" 2>/dev/null
+  expect_eq "runtime exits with 0" "$?" "0"
+  expect_eq "the agents read the flags of the three nodes" "$(json_get "$work/runtime.json" 'sum(1 for n in d["report"]["nodes"] if (n.get("vm") or {}).get("pid", 0) > 0)')" "3"
+  expect_eq "the nodes run the RabbitMQ defaults" "$(json_get "$work/runtime.json" 'all(n["vm"]["dist_buffer_kb"] == 128000 and n["vm"]["busy_wait"] == "none" and n["vm"]["bind"] == "db" for n in d["report"]["nodes"]), d["report"].get("same_flags", False)')" "(True, True)"
+  expect_eq "and no runtime finding" "$(json_get "$work/runtime.json" '[f["rule_id"] for f in d["findings"] if f["rule_id"] in ("runtime-defaults-lost", "runtime-flags-differ", "runtime-busy-wait")]')" "[]"
+  expect_eq "containers on one machine bind their schedulers to the same cores" "$(json_get "$work/runtime.json" '[len(f.get("evidence", [])) for f in d["findings"] if f["rule_id"] == "runtime-binding-shared"]')" "[3]"
+fi
+
 echo "== the plan"
 run "$bin/rmqdiag" scenario run rolling-restart "${agent_args[@]}" --node all --set method=app
 expect_eq "the dry run passes: every agent knows the waits and the rebalance" "$RC" "0"
