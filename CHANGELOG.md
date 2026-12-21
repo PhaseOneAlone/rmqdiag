@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.8.0 — unreleased
+## v0.8.0 — 2026-12-21
 
 - `rmqdiag runtime`: the Erlang VM of every node and the metadata store. It shows the schedulers against the CPUs the node may use (the cgroup quota and the affinity), the emulator flags of `beam.smp` (busy waiting, binding, `+zdbbl`), the process limit and `net_ticktime`. For Khepri it shows the Raft member of every node: term, commit and applied index, how far it is behind, the elections it started. `--format json`, `--html`. The agent reads the command line and the cgroup of the node's `beam.smp` when it runs beside the node (in a container: in the container of the node).
 - New findings: `runtime-schedulers` (more schedulers than CPUs, a fractional quota rounded down, or few schedulers on many CPUs), `runtime-defaults-lost` (`RABBITMQ_SERVER_ERL_ARGS` replaced the flags RabbitMQ sets: `+P`, `+t`, `+zdbbl`, `+sbwt`), `runtime-binding-shared` (nodes on one machine, by the boot id of the kernel the agent reports, bind their schedulers to the same cores), `runtime-busy-wait`, `runtime-dist-buffer` (`+zdbbl` below 128000 KB), `runtime-flags-differ`, `metadata-raft-behind` (a Khepri member on an older term, far behind the commit index or on an older machine version) and `metadata-elections`.
