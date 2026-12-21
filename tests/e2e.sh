@@ -858,6 +858,33 @@ else
   skip "runtime (from 0.8.0)"
 fi
 
+echo "== the load by scheduler and CPU"
+if version_ge 0.8.1; then
+  # The VM compacted its load on the first schedulers, bound to CPUs 0 and 1; CPU 4 is not the node's.
+  python3 -I - "$work/snap.json" "$work/runtime-cores.json" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+a = d["nodes"][0]["name"]
+flags = [{"name": n, "value": v} for n, v in [("+P", "1048576"), ("+t", "5000000"), ("+stbt", "db"), ("+zdbbl", "128000"), ("+sbwt", "none"), ("+sbwtdcpu", "none"), ("+sbwtdio", "none")]]
+d["hosts"] = [{"hostname": "h", "node": a, "cpus": 5, "cpu_window_ms": 25000,
+    "cores": [{"id": i, "busy_pct": b, "softirq_pct": 1} for i, b in enumerate([72, 41, 4, 3, 99])],
+    "beam": {"pid": 1, "cpus_allowed": 4, "cpu_set": [0, 1, 2, 3], "flags": flags,
+        "schedulers": [{"id": i + 1, "busy_pct": b, "cpu": i} for i, b in enumerate([70, 38, 2, 1])]}}]
+json.dump(d, open(sys.argv[2], "w"))
+EOF
+  run "$bin/rmqdiag" runtime --from "$work/runtime-cores.json" --html "$work/runtime-cores.html"
+  expect_eq "runtime reads it" "$RC" "0"
+  expect_contains "it shows the busy share of every scheduler" "$OUT" "schedulers  1:70 2:38 3:2 4:1"
+  expect_contains "and of the CPUs of the node only" "$OUT" "CPUs        0:72 1:41 2:4 3:3"
+  expect_contains "compaction on bound schedulers is a finding" "$OUT" "The CPUs of the node are loaded unevenly"
+  expect_contains "it names the cause" "$OUT" "compaction of load"
+  run "$bin/rmqdiag" runtime --from "$work/runtime-cores.json" --format json
+  expect_eq "the advice spreads the load" "$(printf '%s' "$OUT" | python3 -I -c 'import json,sys; print(["+sub true" in f["hint"] for f in json.load(sys.stdin)["findings"] if f["rule_id"] == "runtime-cores-uneven"])')" "[True]"
+  check "the page shows the load" grep -q '1:70 2:38 3:2 4:1' "$work/runtime-cores.html"
+else
+  skip "the load by scheduler and CPU (from 0.8.1)"
+fi
+
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
 expect_eq "a wrong token is refused" "$RC" "1"

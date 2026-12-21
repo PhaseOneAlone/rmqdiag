@@ -55,6 +55,10 @@ if version_ge 0.8.0; then
   expect_eq "the nodes run the RabbitMQ defaults" "$(json_get "$work/runtime.json" 'all(n["vm"]["dist_buffer_kb"] == 128000 and n["vm"]["busy_wait"] == "none" and n["vm"]["bind"] == "db" for n in d["report"]["nodes"]), d["report"].get("same_flags", False)')" "(True, True)"
   expect_eq "and no runtime finding" "$(json_get "$work/runtime.json" '[f["rule_id"] for f in d["findings"] if f["rule_id"] in ("runtime-defaults-lost", "runtime-flags-differ", "runtime-busy-wait")]')" "[]"
   expect_eq "containers on one machine bind their schedulers to the same cores" "$(json_get "$work/runtime.json" '[len(f.get("evidence", [])) for f in d["findings"] if f["rule_id"] == "runtime-binding-shared"]')" "[3]"
+  if version_ge 0.8.1; then
+    expect_eq "the agents measure every scheduler thread and the CPUs of their node" \
+      "$(json_get "$work/runtime.json" 'all(len(n["vm"].get("schedulers", [])) == n["schedulers"] and n["vm"].get("cores") and n["vm"].get("cpu_window_ms", 0) > 0 and n["vm"]["balancing"] == "compaction (the default)" for n in d["report"]["nodes"])')" "True"
+  fi
 fi
 
 echo "== the plan"

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.8.1 — unreleased
+
+- `rmqdiag runtime` shows how busy every Erlang scheduler thread and every CPU of the node is, as the agent beside the node measures it over up to 30 s (`--format json`: `schedulers`, `cores`, `balancing`; `--html`).
+- New finding `runtime-cores-uneven`: some CPUs of a node busy and the rest idle. It names the cause: the compaction of load on bound schedulers (`+scl` is on by default, RabbitMQ binds with `+stbt db` since 3.6.4), software interrupts on one CPU, or one busy process such as a classic queue, mirrored or not. The advice: `+sub true` or `RABBITMQ_SCHEDULER_BIND_TYPE=u`, the interrupts spread over CPUs, a busy flow spread over several queues.
+- RabbitMQ passes `+sbwt none` from 3.8.12. On older nodes its absence is no longer reported as a lost default (`runtime-defaults-lost`); `runtime-busy-wait` reports the Erlang default instead (`+sbwt medium`), with the flags to turn it off.
+
 ## v0.8.0 — 2026-12-21
 
 - `rmqdiag runtime`: the Erlang VM of every node and the metadata store. It shows the schedulers against the CPUs the node may use (the cgroup quota and the affinity), the emulator flags of `beam.smp` (busy waiting, binding, `+zdbbl`), the process limit and `net_ticktime`. For Khepri it shows the Raft member of every node: term, commit and applied index, how far it is behind, the elections it started. `--format json`, `--html`. The agent reads the command line and the cgroup of the node's `beam.smp` when it runs beside the node (in a container: in the container of the node).
