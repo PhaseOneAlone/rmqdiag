@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.8.1 — unreleased
+## v0.8.1 — 2026-12-21
 
 - `rmqdiag runtime` shows how busy every Erlang scheduler thread and every CPU of the node is, as the agent beside the node measures it over up to 30 s (`--format json`: `schedulers`, `cores`, `balancing`; `--html`).
 - New finding `runtime-cores-uneven`: some CPUs of a node busy and the rest idle. It names the cause: the compaction of load on bound schedulers (`+scl` is on by default, RabbitMQ binds with `+stbt db` since 3.6.4), software interrupts on one CPU, or one busy process such as a classic queue, mirrored or not. The advice: `+sub true` or `RABBITMQ_SCHEDULER_BIND_TYPE=u`, the interrupts spread over CPUs, a busy flow spread over several queues.
