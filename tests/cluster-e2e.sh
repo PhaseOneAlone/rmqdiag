@@ -191,7 +191,9 @@ if [ "$phase" = up ]; then
     want_name="$(json_get "$work/tolerance-fed.json" 'int(d.get("cluster", "") in [n["name"] for n in d["nodes"]])')"
     expect_eq "a cluster named after a node is a finding where it runs federation links" "$(json_get "$work/tolerance-fed.json" 'len([f for f in d["findings"] if f["rule_id"] == "cluster-name-default"])')" "$want_name"
     if version_ge 0.9.0; then
-      expect_eq "the upstream queue without a limit is a note" "$(json_get "$work/tolerance-fed.json" '[f["severity"] for f in d["findings"] if f["rule_id"] == "federation-upstream-unbounded"]')" "['info']"
+      run_json "$bin/rmqdiag" analyze "${agent_args[@]}" --format json
+      echo "$OUT" >"$work/analyze-fed.json"
+      expect_eq "the upstream queue without a limit is a note" "$(json_get "$work/analyze-fed.json" '[f["severity"] for f in d if f["rule_id"] == "federation-upstream-unbounded"]')" "['info']"
     fi
     run "$bin/rmqdiag" tolerance "${agent_args[@]}"
     expect_contains "the table counts the links and the upstream queues of each node" "$OUT" "FEDERATION LINKS MOVE"
