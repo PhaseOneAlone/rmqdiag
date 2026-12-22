@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.9.0 — unreleased
+## v0.9.0 — 2026-12-22
 
 - The broker snapshot has the shovels and, when the user also has the `policymaker` tag, the federation-upstream and shovel parameters: `ack-mode`, `max-hops`, `prefetch-count`, `expires`, `message-ttl`, `queue-type`, `src-delete-after` and the hosts of the URIs. The URIs are not kept: they carry passwords. Without the tag the parameters are skipped quietly. Queues carry their length, TTL and expiry limits from the arguments and the policy, the stricter one.
 - New findings: `federation-ack-mode` and `shovel-ack-mode` (on-publish or no-ack: a shovel at the source lost 880 of 45 000 messages in a 40 s network cut), `shovel-shared-queue` (a shovel takes its share of a queue other consumers read: half of it at 1000 msg/s), `federation-upstream-unbounded` (upstream queues of federated exchanges without a limit keep everything for a downstream that is away, until the disk alarm blocks every publisher), `net-ticktime-failover` (mirrored queues with `net_ticktime` 30 s or more: publishing stopped for 15-18 s with 15 and 73-74 s with 60).
