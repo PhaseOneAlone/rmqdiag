@@ -15,7 +15,7 @@ broker="rmqdiag-e2e-rmq-$suffix"
 work="$(mktemp -d "$HOME/.rmqdiag-local.XXXXXX")"
 
 cleanup() {
-  docker rm -f "$broker" >/dev/null 2>&1
+  docker rm -fv "$broker" >/dev/null 2>&1
   docker network rm "$net" >/dev/null 2>&1
   rm -rf "$work"
 }

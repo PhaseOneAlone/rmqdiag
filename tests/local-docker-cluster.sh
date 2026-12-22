@@ -17,7 +17,7 @@ nodes=("rmqcl-$suffix-a" "rmqcl-$suffix-b" "rmqcl-$suffix-c")
 work="$(mktemp -d "$HOME/.rmqdiag-local.XXXXXX")"
 
 cleanup() {
-  docker rm -f "$runner" "${nodes[@]}" >/dev/null 2>&1
+  docker rm -fv "$runner" "${nodes[@]}" >/dev/null 2>&1
   docker network rm "$net" >/dev/null 2>&1
   rm -rf "$work"
 }

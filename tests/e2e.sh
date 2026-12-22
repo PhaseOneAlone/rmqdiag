@@ -23,7 +23,7 @@ container=""
 cleanup() {
   for pid in "${agent_pids[@]:-}"; do [ -n "$pid" ] && kill "$pid" 2>/dev/null; done
   pkill -x stress-ng 2>/dev/null
-  [ -n "$container" ] && docker rm -f "$container" >/dev/null 2>&1
+  [ -n "$container" ] && docker rm -fv "$container" >/dev/null 2>&1
   rm -rf "$work"
 }
 trap cleanup EXIT
