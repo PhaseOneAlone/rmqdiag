@@ -724,6 +724,43 @@ else
   skip "federation and shovels (from 0.3.0)"
 fi
 
+echo "== settings of shovels and federation upstreams"
+if version_ge 0.9.0; then
+  put() { curl -fsS -u "$rmq_user:$rmq_pass" -X PUT -H 'content-type: application/json' -d "$2" "$mgmt_url$1" >/dev/null; }
+  del() { curl -fsS -u "$rmq_user:$rmq_pass" -X DELETE "$mgmt_url$1" >/dev/null 2>&1; }
+  up_pass="$(rand)"
+  put /api/queues/%2F/e2e.loose '{"durable":true}'
+  put /api/parameters/federation-upstream/%2F/fast "{\"value\":{\"uri\":\"amqp://nobody:$up_pass@localhost/fedup\",\"ack-mode\":\"on-publish\"}}"
+  put /api/parameters/shovel/%2F/loose '{"value":{"src-uri":"amqp://","src-queue":"e2e.loose","dest-uri":"amqp://","dest-queue":"e2e.loose.out","ack-mode":"no-ack"}}'
+  amqp_hostport="${amqp_addr#amqp://}"
+  python3 -I "$here/amqp_idle.py" "${amqp_hostport%%:*}" "${amqp_hostport##*:}" "$rmq_user" "$rmq_pass" e2e-loose 30 1 60 e2e.loose >"$work/loose.log" 2>&1 &
+  agent_pids+=("$!")
+  shared=0
+  for _ in $(seq 1 30); do
+    if api /api/queues/%2F/e2e.loose | python3 -I -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("consumers") == 2 else 1)' 2>/dev/null; then shared=1; break; fi
+    sleep 1
+  done
+  expect_eq "the shovel and a client both consume from the queue" "$shared" "1"
+  run "$bin/rmqdiag" snapshot --agent "$URL_ro" -o "$work/snap-params.json"
+  expect_eq "snapshot with shovels and upstreams exits with 0" "$RC" "0"
+  expect_eq "the snapshot has the ack-mode of the upstream and of the shovel" \
+    "$(json_get "$work/snap-params.json" '[u["ack_mode"] for u in d["federation_upstreams"] if u["name"] == "fast"], [x["ack_mode"] for x in d["shovel_definitions"] if x["name"] == "loose"]')" \
+    "(['on-publish'], ['no-ack'])"
+  check "the snapshot has no password of an upstream" bash -c "! grep -q '$up_pass' '$work/snap-params.json'"
+  run_json_out="$("$bin/rmqdiag" analyze --from "$work/snap-params.json" --format json 2>/dev/null)"
+  echo "$run_json_out" >"$work/analyze-params.json"
+  findings_of() { json_get "$work/analyze-params.json" '[(f["severity"], f["subject"]) for f in d if f["rule_id"] == "'"$1"'"]'; }
+  expect_eq "an upstream with on-publish is a warning" "$(findings_of federation-ack-mode)" "[('warning', '/:fast')]"
+  expect_eq "a shovel with no-ack is a warning" "$(findings_of shovel-ack-mode)" "[('warning', '/:loose')]"
+  expect_eq "a shovel that shares its queue with a client is a note" "$(findings_of shovel-shared-queue)" "[('info', '/:e2e.loose')]"
+  del /api/parameters/shovel/%2F/loose
+  del /api/parameters/federation-upstream/%2F/fast
+  del /api/queues/%2F/e2e.loose
+  del /api/queues/%2F/e2e.loose.out
+else
+  skip "settings of shovels and federation upstreams (from 0.9.0)"
+fi
+
 echo "== bench"
 if version_ge 0.4.0; then
   bench_queues() { api '/api/queues/%2F?columns=name' | python3 -I -c 'import json,sys; print(len([q for q in json.load(sys.stdin) if q["name"].startswith("rmqdiag-bench-")]))'; }

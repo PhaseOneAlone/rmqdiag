@@ -190,6 +190,9 @@ if [ "$phase" = up ]; then
     expect_eq "the classic upstream queue is a finding" "$(json_get "$work/tolerance-fed.json" 'len([f for f in d["findings"] if f["rule_id"] == "federation-upstream-classic"])')" "1"
     want_name="$(json_get "$work/tolerance-fed.json" 'int(d.get("cluster", "") in [n["name"] for n in d["nodes"]])')"
     expect_eq "a cluster named after a node is a finding where it runs federation links" "$(json_get "$work/tolerance-fed.json" 'len([f for f in d["findings"] if f["rule_id"] == "cluster-name-default"])')" "$want_name"
+    if version_ge 0.9.0; then
+      expect_eq "the upstream queue without a limit is a note" "$(json_get "$work/tolerance-fed.json" '[f["severity"] for f in d["findings"] if f["rule_id"] == "federation-upstream-unbounded"]')" "['info']"
+    fi
     run "$bin/rmqdiag" tolerance "${agent_args[@]}"
     expect_contains "the table counts the links and the upstream queues of each node" "$OUT" "FEDERATION LINKS MOVE"
     run_json "$bin/rmqdiag" layout "${agent_args[@]}" --nodes 3,5 --replicas 3 --format json
@@ -202,6 +205,31 @@ if [ "$phase" = up ]; then
     api -X DELETE "${urls[0]}/api/parameters/federation-upstream/%2F/rmqdiag-self" >/dev/null
     api -X DELETE "${urls[0]}/api/exchanges/%2F/rmqdiag-fed.x" >/dev/null
     api -X DELETE "${urls[0]}/api/vhosts/rmqdiag-fedup" >/dev/null
+  fi
+
+  if version_ge 0.9.0; then
+    echo "== mirrored queues and net_ticktime"
+    broker="$(api "${urls[0]}/api/overview" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["rabbitmq_version"])')"
+    if [ "${broker%%.*}" -lt 4 ]; then
+      api -X PUT -H 'content-type: application/json' -d '{"pattern":"^rmqdiag-mirrored$","apply-to":"queues","definition":{"ha-mode":"exactly","ha-params":2}}' \
+        "${urls[0]}/api/policies/%2F/rmqdiag-ha" >/dev/null
+      api -X PUT -H 'content-type: application/json' -d '{"durable":true}' "${urls[0]}/api/queues/%2F/rmqdiag-mirrored" >/dev/null
+      mirrored=0
+      for _ in $(seq 1 30); do
+        if api "${urls[0]}/api/queues/%2F/rmqdiag-mirrored" | python3 -I -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("slave_nodes") else 1)' 2>/dev/null; then mirrored=1; break; fi
+        sleep 1
+      done
+      expect_eq "the queue gets a mirror" "$mirrored" "1"
+      run_json "$bin/rmqdiag" analyze "${agent_args[@]}" --format json
+      echo "$OUT" >"$work/analyze-ha.json"
+      want="[]"
+      if [ "$(json_get "$work/links.json" 'max(n["net_ticktime"] for n in d["report"]["nodes"]) >= 30')" = True ]; then want="['info']"; fi
+      expect_eq "mirrored queues fail over after net_ticktime (a note from 30 s)" "$(json_get "$work/analyze-ha.json" '[f["severity"] for f in d if f["rule_id"] == "net-ticktime-failover"]')" "$want"
+      api -X DELETE "${urls[0]}/api/queues/%2F/rmqdiag-mirrored" >/dev/null
+      api -X DELETE "${urls[0]}/api/policies/%2F/rmqdiag-ha" >/dev/null
+    else
+      skip "mirrored queues and net_ticktime (RabbitMQ $broker has no mirroring)"
+    fi
   fi
 
   run_json "$bin/rmqdiag" health "${agent_args[@]}" --format json

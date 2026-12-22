@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Hold an AMQP 0-9-1 connection open: a plain-socket client for the release checks (no libraries).
 
-    amqp_idle.py HOST PORT USER PASSWORD NAME HEARTBEAT CHANNELS SECONDS
+    amqp_idle.py HOST PORT USER PASSWORD NAME HEARTBEAT CHANNELS SECONDS [QUEUE]
 
 Opens one connection with the given heartbeat (seconds, 0 turns it off) and CHANNELS channels,
 prints "ready" when they are open, keeps the connection alive for SECONDS and closes it cleanly.
+With QUEUE the first channel consumes from it, one unacknowledged message at a time.
 """
 import socket
 import struct
@@ -70,6 +71,7 @@ def expect(sock, cls, mth):
 
 def main():
     host, port, user, password, name, heartbeat, channels, seconds = sys.argv[1:9]
+    queue = sys.argv[9] if len(sys.argv) > 9 else ""
     port, heartbeat, channels, seconds = int(port), int(heartbeat), int(channels), float(seconds)
     sock = socket.create_connection((host, port), timeout=30)
     sock.sendall(b"AMQP\x00\x00\x09\x01")
@@ -85,6 +87,11 @@ def main():
     for number in range(1, channels + 1):
         sock.sendall(method(number, 20, 10, shortstr("")))
         expect(sock, 20, 11)
+    if queue:
+        sock.sendall(method(1, 60, 10, struct.pack(">IHB", 0, 1, 0)))
+        expect(sock, 60, 11)
+        sock.sendall(method(1, 60, 20, struct.pack(">H", 0) + shortstr(queue) + shortstr("") + b"\x00" + struct.pack(">I", 0)))
+        expect(sock, 60, 21)
 
     stop = threading.Event()
 
