@@ -95,6 +95,11 @@ echo
 echo "######## real messages through the firehose of every node"
 docker exec -e RMQDIAG_TOKEN="$agent_token" -e RMQ_AGENT_URLS="${agent_urls# }" "$runner" bash /tests/cluster-trace.sh /bin-dir || status=1
 echo
+echo "######## the container of one node gets a memory limit"
+docker update --memory 2g --memory-swap 2g "${nodes[0]}" >/dev/null || exit 2
+docker exec -e RMQDIAG_TOKEN="$agent_token" -e RMQ_AGENT_URL="http://${nodes[0]}:9419" -e LIMITED_NODE="rabbit@${nodes[0]}" \
+  "$runner" bash /tests/container-memory.sh /bin-dir || status=1
+echo
 echo "######## one node is cut off from the others by the network"
 ip_of() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"; }
 # blackhole add|del: routes in the network namespace of the third node; the runner still reaches it.

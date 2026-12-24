@@ -49,6 +49,8 @@ for _ in $(seq 1 60); do
   sleep 3
 done
 [ "$plugins_on" = 1 ] || { echo "could not enable the plugins of the broker" >&2; exit 2; }
+# Stuck dead letters are sent again after 3 minutes by default: too long for a check.
+docker exec "$broker" rabbitmqctl -q eval 'application:set_env(rabbit, dead_letter_worker_publisher_confirm_timeout, 10000).' >/dev/null || exit 2
 
 docker run --rm --network "$net" \
   -v "$here:/tests:ro" -v "$bins:/bin-dir:ro" \

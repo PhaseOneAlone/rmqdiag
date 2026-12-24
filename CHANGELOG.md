@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.10.0 — unreleased
+
+- 25 new findings for what the users of RabbitMQ report most ([docs/problems.md](docs/problems.md)): `quorum-log-pinned`, `stream-no-retention`, `data-dir-filesystem`, `large-messages`; `consumers-stuck`, `quorum-delivery-limit`, `consumer-auto-ack`; `messages-lost`, `dead-letter-exchange-missing`, `dead-letter-strategy`, `dead-letters-stuck`, `publisher-no-confirms`; `memory-cgroup`, `host-oom-kills`, `node-restarted`, `queues-idle`, `quorum-queues-many`, `priority-levels`; `channel-churn`, `queue-churn`, `connections-per-client`, `connection-no-channels`; `shovel-not-running`, `known-issues`, `rabbitmq-unsupported`.
+- Every finding says what to do as a list of steps, with the command for the queue it is about where there is one, and links the RabbitMQ guide (`docs` in the JSON).
+- `queue-redeliveries` on RabbitMQ 4.3 and later: return a failed message with `basic.reject`, `basic.nack` does not count towards the delivery limit.
+- Below RabbitMQ 4.3 `analyze` and `snapshot` also ask the agents for the length of the Raft logs of quorum queues that hold messages (`/v1/raft`, needs `--prometheus-url`).
+- Release checks reproduce 17 of these problems on a live broker, and for 10 of them follow the advice and check that the finding goes away.
+
 ## v0.9.0 — 2026-12-22
 
 - The broker snapshot has the shovels and, when the user also has the `policymaker` tag, the federation-upstream and shovel parameters: `ack-mode`, `max-hops`, `prefetch-count`, `expires`, `message-ttl`, `queue-type`, `src-delete-after` and the hosts of the URIs. The URIs are not kept: they carry passwords. Without the tag the parameters are skipped quietly. Queues carry their length, TTL and expiry limits from the arguments and the policy, the stricter one.

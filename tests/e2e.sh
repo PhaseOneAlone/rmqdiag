@@ -922,6 +922,18 @@ else
   skip "the load by scheduler and CPU (from 0.8.1)"
 fi
 
+echo "== problems users report"
+if version_ge 0.10.0; then
+  if RMQ_MGMT_URL="$mgmt_url" RMQ_AMQP_ADDR="$amqp_addr" RMQ_USER="$rmq_user" RMQ_PASSWORD="$rmq_pass" RMQ_AGENT_URL="$URL_ro" \
+    bash "$here/problems.sh" "$bin"; then
+    pass "the reported problems are found, and following the advice solves them"
+  else
+    fail "the reported problems are found, and following the advice solves them"
+  fi
+else
+  skip "problems users report (from 0.10.0)"
+fi
+
 echo "== authentication"
 RMQDIAG_TOKEN="not-the-token" run "$bin/rmqdiag" status --agent "$URL_ro"
 expect_eq "a wrong token is refused" "$RC" "1"
