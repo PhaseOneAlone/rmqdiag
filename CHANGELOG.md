@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.10.0 — unreleased
+## v0.10.0 — 2026-12-24
 
 - 25 new findings for what the users of RabbitMQ report most ([docs/problems.md](docs/problems.md)): `quorum-log-pinned`, `stream-no-retention`, `data-dir-filesystem`, `large-messages`; `consumers-stuck`, `quorum-delivery-limit`, `consumer-auto-ack`; `messages-lost`, `dead-letter-exchange-missing`, `dead-letter-strategy`, `dead-letters-stuck`, `publisher-no-confirms`; `memory-cgroup`, `host-oom-kills`, `node-restarted`, `queues-idle`, `quorum-queues-many`, `priority-levels`; `channel-churn`, `queue-churn`, `connections-per-client`, `connection-no-channels`; `shovel-not-running`, `known-issues`, `rabbitmq-unsupported`.
 - Every finding says what to do as a list of steps, with the command for the queue it is about where there is one, and links the RabbitMQ guide (`docs` in the JSON).
